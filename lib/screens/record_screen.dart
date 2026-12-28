@@ -7,10 +7,16 @@ import '../models/recording.dart';
 import '../services/native_audio_bridge.dart';
 import '../widgets/waveform_painter.dart';
 
+/// Matches Samsung Voice Recorder full-screen Light & Dark Recording screen (Screenshot 1):
+/// - Clean back arrow + minimal theme toggle + mode selector pill
+/// - Huge ultra-thin timer with dimmed leading zeros (00:35.8)
+/// - Wide glowing mirrored coral-red vertical waveform
+/// - Minimal 3-button bottom bar: Bookmark+, Pause/Resume circle, Stop square
 class RecordScreen extends StatefulWidget {
   final NativeAudioBridge bridge;
   final bool isDark;
   final VoidCallback onToggleTheme;
+  final VoidCallback onBack;
   final void Function(RecordingItem saved) onRecordingSaved;
 
   const RecordScreen({
@@ -18,6 +24,7 @@ class RecordScreen extends StatefulWidget {
     required this.bridge,
     required this.isDark,
     required this.onToggleTheme,
+    required this.onBack,
     required this.onRecordingSaved,
   });
 
@@ -32,8 +39,8 @@ class _RecordScreenState extends State<RecordScreen> {
   bool _usingNativeRecorder = false;
   int _elapsedMs = 0;
   String? _activeFilePath;
-  final List<int> _bookmarksMs = [];
-  final List<double> _ampHistory = List<double>.filled(48, 0.08, growable: true);
+  final List<BookmarkEntry> _bookmarks = [];
+  final List<double> _ampHistory = List<double>.filled(54, 0.08, growable: true);
 
   Timer? _uiTimer;
   StreamSubscription<AmplitudeEvent>? _ampSub;
@@ -42,15 +49,15 @@ class _RecordScreenState extends State<RecordScreen> {
   @override
   void initState() {
     super.initState();
-    _uiTimer = Timer.periodic(const Duration(milliseconds: 80), (_) {
+    _uiTimer = Timer.periodic(const Duration(milliseconds: 70), (_) {
       if (!mounted) return;
       setState(() {
         if (_isRecording && !_isPaused) {
           _phase += 0.22;
           if (!_usingNativeRecorder) {
-            _elapsedMs = min(10_800_000, _elapsedMs + 80);
+            _elapsedMs = min(10_800_000, _elapsedMs + 70);
             final sim =
-                (sin(_phase * 1.4) * 0.4 + cos(_phase * 0.7) * 0.35).abs() + 0.14;
+                (sin(_phase * 1.45) * 0.4 + cos(_phase * 0.68) * 0.35).abs() + 0.14;
             _pushAmp(sim.clamp(0.08, 0.96));
           }
         }
@@ -69,11 +76,14 @@ class _RecordScreenState extends State<RecordScreen> {
         _pushAmp(event.amplitude.clamp(0.06, 1.0));
       });
     });
+
+    // Auto-start immediately like Samsung Voice Recorder when user taps red mic button.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _startOrTogglePause());
   }
 
   void _pushAmp(double value) {
     _ampHistory.add(value);
-    if (_ampHistory.length > 48) {
+    if (_ampHistory.length > 54) {
       _ampHistory.removeAt(0);
     }
   }
@@ -89,25 +99,25 @@ class _RecordScreenState extends State<RecordScreen> {
           sampleRate: 16000,
           bitRate: 48000,
         );
-        if (started) {
+        if (started && mounted) {
           setState(() {
             _isRecording = true;
             _isPaused = false;
             _usingNativeRecorder = true;
             _activeFilePath = path;
             _elapsedMs = 0;
-            _bookmarksMs.clear();
+            _bookmarks.clear();
           });
           return;
         }
       }
-      // Graceful preview fallback if running without microphone permission/device.
+      if (!mounted) return;
       setState(() {
         _isRecording = true;
         _isPaused = false;
         _usingNativeRecorder = false;
         _elapsedMs = 0;
-        _bookmarksMs.clear();
+        _bookmarks.clear();
       });
       return;
     }
@@ -122,8 +132,6 @@ class _RecordScreenState extends State<RecordScreen> {
   }
 
   Future<void> _finishRecording() async {
-    if (!_isRecording && _elapsedMs == 0) return;
-
     String? savedPath = _activeFilePath;
     int finalDurationMs = _elapsedMs;
     int sizeBytes = ((_elapsedMs / 1000.0) * 6000).round();
@@ -137,16 +145,19 @@ class _RecordScreenState extends State<RecordScreen> {
       }
     }
 
+    final now = DateTime.now();
     final saved = RecordingItem(
-      id: 'rec-${DateTime.now().millisecondsSinceEpoch}',
-      title: 'تسجيل جديد (${_mode.arabicLabel})',
+      id: 'rec-${now.millisecondsSinceEpoch}',
+      title: 'صوت ${now.year % 100}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}',
       groupLabel: 'اليوم',
-      dateLabel: 'الآن • محلي',
+      dateLabel:
+          'اليوم ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}',
       filePath: savedPath,
       durationMs: max(1000, finalDurationMs),
       sizeBytes: max(1024, sizeBytes),
       mode: _mode,
-      bookmarksMs: List<int>.from(_bookmarksMs),
+      bookmarksMs: _bookmarks.map((b) => b.timeMs).toList(),
+      bookmarks: List<BookmarkEntry>.from(_bookmarks),
       isTranscribed: false,
       speedLabel: '-',
     );
@@ -156,8 +167,6 @@ class _RecordScreenState extends State<RecordScreen> {
       _isRecording = false;
       _isPaused = false;
       _usingNativeRecorder = false;
-      _elapsedMs = 0;
-      _bookmarksMs.clear();
     });
     widget.onRecordingSaved(saved);
   }
@@ -171,233 +180,197 @@ class _RecordScreenState extends State<RecordScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final bg = widget.isDark ? const Color(0xFF0C0707) : const Color(0xFFFAFAFC);
-    final fg = widget.isDark ? const Color(0xFFF7F3F3) : const Color(0xFF141417);
-    final muted = widget.isDark ? const Color(0xFFA69999) : const Color(0xFF666873);
-    final surface2 =
-        widget.isDark ? const Color(0xFF231818) : const Color(0xFFECECF1);
-    final estMb = ((_elapsedMs / 1000.0) * 6.0) / 1024.0;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF0B0505) : Colors.white;
+    final fg = isDark ? const Color(0xFFF9F4F4) : const Color(0xFF141417);
+    final dim = isDark ? const Color(0xFF5D4C4C) : const Color(0xFFC9C7CD);
+    final muted = isDark ? const Color(0xFFA89696) : const Color(0xFF6B6A72);
+    final controlBg = isDark
+        ? const Color(0xFF3A2929).withValues(alpha: 0.72)
+        : const Color(0xFFF3F3F6);
 
-    return Container(
-      color: bg,
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-      child: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: surface2,
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.circle,
-                        size: 9,
-                        color: _isRecording && !_isPaused
-                            ? const Color(0xFFE8282B)
-                            : muted,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        _isRecording
-                            ? (_isPaused ? 'متوقف مؤقتاً' : 'يسجّل محلياً')
-                            : 'جاهز حتى 3 ساعات',
-                        style: TextStyle(fontSize: 12, color: fg),
-                      ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  onPressed: widget.onToggleTheme,
-                  tooltip: 'تبديل المظهر الفاتح/الداكن',
-                  icon: Icon(
-                    widget.isDark ? Icons.wb_sunny_outlined : Icons.nightlight_outlined,
-                    color: fg,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 18),
-            Text(
-              formatMs(_elapsedMs, showTenths: true),
-              style: TextStyle(
-                fontSize: 52,
-                fontWeight: FontWeight.w200,
-                letterSpacing: -1,
-                color: fg,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'وضع ${_mode.arabicLabel} • AAC-LC 48k / 16kHz',
-              style: TextStyle(fontSize: 12, color: muted),
-            ),
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: surface2,
-                borderRadius: BorderRadius.circular(24),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: RecordingMode.values.map((m) {
-                  final active = _mode == m;
-                  return GestureDetector(
-                    onTap: () => setState(() => _mode = m),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 180),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: active ? bg : Colors.transparent,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Text(
-                        m.arabicLabel,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: active ? fg : muted,
-                          fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                  );
-                }).toList(),
-              ),
-            ),
-            const Spacer(),
-            SizedBox(
-              height: 220,
-              width: double.infinity,
-              child: CustomPaint(
-                painter: LiveWaveformPainter(
-                  samples: _ampHistory,
-                  phase: _phase,
-                  isDark: widget.isDark,
-                  isActive: _isRecording && !_isPaused,
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              child: Row(
+    final fullTime = formatMs(_elapsedMs, showTenths: true);
+    final splitIdx = fullTime.indexOf(':');
+    final leadingPart = splitIdx >= 0 ? fullTime.substring(0, splitIdx + 1) : '';
+    final activePart = splitIdx >= 0 ? fullTime.substring(splitIdx + 1) : fullTime;
+
+    return Scaffold(
+      backgroundColor: bg,
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+          child: Column(
+            children: [
+              // Minimal top bar: Back arrow & Theme toggle
+              Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'الحد الأقصى 03:00:00',
-                    style: TextStyle(fontSize: 12, color: muted),
+                  IconButton(
+                    onPressed: widget.onBack,
+                    icon: Icon(Icons.chevron_right_rounded, color: fg, size: 32),
                   ),
-                  Text(
-                    '🔖 ${_bookmarksMs.length}',
-                    style: TextStyle(fontSize: 12, color: muted),
+                  PopupMenuButton<RecordingMode>(
+                    onSelected: (m) => setState(() => _mode = m),
+                    child: Container(
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: controlBg,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            _mode.arabicLabel,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: fg,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(Icons.expand_more_rounded, size: 16, color: muted),
+                        ],
+                      ),
+                    ),
+                    itemBuilder: (_) => RecordingMode.values
+                        .map(
+                          (m) => PopupMenuItem(
+                            value: m,
+                            child: Text(m.arabicLabel),
+                          ),
+                        )
+                        .toList(),
                   ),
-                  Text(
-                    '${estMb.toStringAsFixed(2)} MB',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: muted,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                  IconButton(
+                    onPressed: widget.onToggleTheme,
+                    icon: Icon(
+                      isDark
+                          ? Icons.wb_sunny_outlined
+                          : Icons.nightlight_outlined,
+                      color: fg,
+                      size: 22,
                     ),
                   ),
                 ],
               ),
-            ),
-            const Spacer(),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                _CircleControlButton(
-                  bg: surface2,
-                  fg: fg,
-                  icon: Icons.bookmark_add_outlined,
-                  onTap: () {
-                    if (!_isRecording) return;
-                    setState(() => _bookmarksMs.add(_elapsedMs));
-                  },
-                ),
-                GestureDetector(
-                  onTap: _startOrTogglePause,
-                  child: Container(
-                    width: 74,
-                    height: 74,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: _isRecording && !_isPaused
-                          ? surface2
-                          : const Color(0xFFE8282B),
-                      boxShadow: [
-                        BoxShadow(
-                          color: const Color(0xFFE8282B).withValues(
-                            alpha: _isRecording && !_isPaused ? 0.12 : 0.36,
-                          ),
-                          blurRadius: 18,
-                        ),
-                      ],
+
+              const SizedBox(height: 28),
+
+              // Huge Samsung-style timer with dimmed leading zeros: 00:35.8
+              Directionality(
+                textDirection: TextDirection.ltr,
+                child: RichText(
+                  text: TextSpan(
+                    style: const TextStyle(
+                      fontSize: 60,
+                      fontWeight: FontWeight.w300,
+                      letterSpacing: -1.5,
+                      fontFeatures: [FontFeature.tabularFigures()],
                     ),
-                    child: Icon(
-                      _isRecording && !_isPaused
-                          ? Icons.pause_rounded
-                          : Icons.fiber_manual_record_rounded,
-                      color: _isRecording && !_isPaused ? fg : Colors.white,
-                      size: 36,
-                    ),
+                    children: [
+                      TextSpan(text: leadingPart, style: TextStyle(color: dim)),
+                      TextSpan(text: activePart, style: TextStyle(color: fg)),
+                    ],
                   ),
                 ),
-                _CircleControlButton(
-                  bg: surface2,
-                  fg: fg,
-                  icon: Icons.stop_rounded,
-                  onTap: _finishRecording,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _mode.arabicLabel,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  color: fg.withValues(alpha: 0.85),
                 ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Text(
-              'تسجيل آمن في الخلفية حتى عند قفل الشاشة (3 ساعات ≈ 65 MB)',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, color: muted),
-            ),
-          ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                _bookmarks.isEmpty
+                    ? 'الحد الأقصى 03:00:00 • حفظ آمن بالخلفية'
+                    : 'العلامات المضافة: ${_bookmarks.length}',
+                style: TextStyle(fontSize: 12, color: muted),
+              ),
+
+              const Spacer(),
+
+              // Wide glowing mirrored red/coral waveform
+              SizedBox(
+                height: 250,
+                width: double.infinity,
+                child: CustomPaint(
+                  painter: LiveWaveformPainter(
+                    samples: _ampHistory,
+                    phase: _phase,
+                    isDark: isDark,
+                    isActive: _isRecording && !_isPaused,
+                  ),
+                ),
+              ),
+
+              const Spacer(),
+
+              // Bottom 3 minimalist Samsung buttons: Bookmark+, Pause circle, Stop square
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  IconButton(
+                    onPressed: () {
+                      if (!_isRecording) return;
+                      setState(() {
+                        _bookmarks.add(
+                          BookmarkEntry(
+                            timeMs: _elapsedMs,
+                            quote: 'علامة مرجعية عند ${formatShortMs(_elapsedMs)}',
+                          ),
+                        );
+                      });
+                    },
+                    icon: Icon(
+                      Icons.bookmark_add_outlined,
+                      color: fg,
+                      size: 26,
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: _startOrTogglePause,
+                    child: Container(
+                      width: 72,
+                      height: 72,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: _isRecording && !_isPaused
+                            ? controlBg
+                            : const Color(0xFFEA3A2E),
+                        boxShadow: isDark
+                            ? null
+                            : [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.08),
+                                  blurRadius: 16,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ],
+                      ),
+                      child: Icon(
+                        _isRecording && !_isPaused
+                            ? Icons.pause_rounded
+                            : Icons.fiber_manual_record_rounded,
+                        color: _isRecording && !_isPaused ? fg : Colors.white,
+                        size: 34,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: _finishRecording,
+                    icon: Icon(Icons.stop_rounded, color: fg, size: 28),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
-      ),
-    );
-  }
-}
-
-class _CircleControlButton extends StatelessWidget {
-  final Color bg;
-  final Color fg;
-  final IconData icon;
-  final VoidCallback onTap;
-
-  const _CircleControlButton({
-    required this.bg,
-    required this.fg,
-    required this.icon,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(30),
-      child: Container(
-        width: 54,
-        height: 54,
-        decoration: BoxDecoration(color: bg, shape: BoxShape.circle),
-        child: Icon(icon, color: fg, size: 24),
       ),
     );
   }

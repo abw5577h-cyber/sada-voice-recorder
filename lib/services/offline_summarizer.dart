@@ -6,9 +6,13 @@ import '../models/recording.dart';
 /// Zero-dependency, 100% offline Arabic & English extractive summarizer
 /// using TF-IDF cosine similarity + TextRank (PageRank) + cue-phrase boosting.
 ///
-/// For 3-hour transcripts (20,000–40,000 words), it automatically switches
-/// to hierarchical chunk-then-merge summarization so runtime remains sub-second
-/// to ~1.5s without blocking the UI thread (runs inside [Isolate.run]).
+/// Generates Samsung Galaxy AI-style structured output:
+/// - Topic keyword chips
+/// - Timestamped summary sections with concise bullet points
+/// - Actionable Reminder / Calendar Event suggestions
+///
+/// For 3-hour transcripts (20,000–40,000 words), automatically uses hierarchical
+/// chunk-then-merge summarization inside a background [Isolate].
 class OfflineSummarizer {
   static const int maxSinglePassSentences = 120;
   static const int chunkSizeSentences = 60;
@@ -37,10 +41,12 @@ class OfflineSummarizer {
     r'(يجب|تقرر|اتفقنا|الخلاصه|المهم|ننصح|اوصي|الختام|الهدف|مهمه|تكليف|must|decided|summary|important|action|recommend)',
   );
   static final RegExp _actionRegex = RegExp(
-    r'(يجب|تقرر|تكليف|اتفقنا|مراجعه|اختبار|اعداد|دمج|حفظ|الخميس|القادم|action|todo|follow.?up|deadline)',
+    r'(يجب|تقرر|تكليف|اتفقنا|مراجعه|اختبار|اعداد|دمج|حفظ|حجز|الخميس|القادم|اجتماع|رحله|موعد|action|todo|follow.?up|deadline|book|flight|rental|trip|meeting)',
+  );
+  static final RegExp _eventCueRegex = RegExp(
+    r'(الخميس|الجمعه|الاحد|الاثنين|الثلاثاء|الاربعاء|السبت|موعد|اجتماع|رحله|محاضره|سفر|القادم|trip|flight|meeting|event|hotel)',
   );
 
-  /// Normalizes Arabic text for consistent token matching across spelling forms.
   static String normalizeArabic(String text) {
     return text
         .replaceAll(_tashkeelRegex, '')
@@ -53,34 +59,57 @@ class OfflineSummarizer {
         .toLowerCase();
   }
 
-  /// Runs summarization on a background isolate so long 3-hour lectures keep 60fps UI.
   static Future<SummaryResult> summarizeAsync(
     String rawText, {
-    int maxBullets = 4,
-    int maxKeywords = 7,
+    List<TranscriptSegment>? segments,
+    int maxBullets = 6,
+    int maxKeywords = 6,
   }) {
+    final segData = segments
+        ?.map((s) => (startMs: s.startMs, text: s.text))
+        .toList();
     return Isolate.run(
-      () => summarize(
+      () => _summarizeWithPairs(
         rawText,
+        segPairs: segData,
         maxBullets: maxBullets,
         maxKeywords: maxKeywords,
       ),
     );
   }
 
-  /// Synchronous offline summarization suitable for unit tests and background isolates.
   static SummaryResult summarize(
     String rawText, {
-    int maxBullets = 4,
-    int maxKeywords = 7,
+    List<TranscriptSegment>? segments,
+    int maxBullets = 6,
+    int maxKeywords = 6,
+  }) {
+    final segData = segments
+        ?.map((s) => (startMs: s.startMs, text: s.text))
+        .toList();
+    return _summarizeWithPairs(
+      rawText,
+      segPairs: segData,
+      maxBullets: maxBullets,
+      maxKeywords: maxKeywords,
+    );
+  }
+
+  static SummaryResult _summarizeWithPairs(
+    String rawText, {
+    List<({int startMs, String text})>? segPairs,
+    int maxBullets = 6,
+    int maxKeywords = 6,
   }) {
     final sw = Stopwatch()..start();
     final cleaned = rawText.replaceAll(RegExp(r'\s+'), ' ').trim();
     if (cleaned.isEmpty) {
       return const SummaryResult(
         executiveBullets: [],
+        sections: [],
         actionItems: [],
         keywords: [],
+        suggestions: [],
         originalWords: 0,
         summaryWords: 0,
         compressionPercent: 0,
@@ -92,23 +121,12 @@ class OfflineSummarizer {
     final allSentences = _splitSentences(cleaned);
     final keywords = _extractKeywords(cleaned, limit: maxKeywords);
     final actions = _extractActionItems(allSentences, limit: 4);
-
-    if (allSentences.length <= maxBullets) {
-      sw.stop();
-      return SummaryResult(
-        executiveBullets: allSentences,
-        actionItems: actions,
-        keywords: keywords,
-        originalWords: originalWords,
-        summaryWords: originalWords,
-        compressionPercent: 0,
-        elapsedMs: sw.elapsedMicroseconds / 1000.0,
-      );
-    }
+    final suggestions = _extractSuggestions(actions, keywords);
 
     final List<String> bullets;
-    if (allSentences.length > maxSinglePassSentences) {
-      // Hierarchical Map-Reduce extractive pass for 3-hour transcripts.
+    if (allSentences.length <= maxBullets) {
+      bullets = allSentences;
+    } else if (allSentences.length > maxSinglePassSentences) {
       final reduced = <String>[];
       for (var i = 0; i < allSentences.length; i += chunkSizeSentences) {
         final end = min(allSentences.length, i + chunkSizeSentences);
@@ -120,6 +138,12 @@ class OfflineSummarizer {
       bullets = _rankSentences(allSentences, topK: maxBullets);
     }
 
+    final sections = _buildTimestampedSections(
+      segPairs: segPairs,
+      fallbackBullets: bullets,
+      keywords: keywords,
+    );
+
     final summaryWords =
         bullets.join(' ').split(RegExp(r'\s+')).where((w) => w.isNotEmpty).length;
     final compression =
@@ -128,13 +152,78 @@ class OfflineSummarizer {
     sw.stop();
     return SummaryResult(
       executiveBullets: bullets,
+      sections: sections,
       actionItems: actions,
       keywords: keywords,
+      suggestions: suggestions,
       originalWords: originalWords,
       summaryWords: summaryWords,
       compressionPercent: compression,
       elapsedMs: sw.elapsedMicroseconds / 1000.0,
     );
+  }
+
+  static List<SummarySection> _buildTimestampedSections({
+    required List<({int startMs, String text})>? segPairs,
+    required List<String> fallbackBullets,
+    required List<String> keywords,
+  }) {
+    if (segPairs != null && segPairs.length >= 2) {
+      final groupCount = segPairs.length >= 4 ? 2 : 1;
+      final chunkSize = (segPairs.length / groupCount).ceil();
+      final out = <SummarySection>[];
+      for (var g = 0; g < segPairs.length; g += chunkSize) {
+        final end = min(segPairs.length, g + chunkSize);
+        final slice = segPairs.sublist(g, end);
+        final combined = slice.map((e) => e.text).join(' ');
+        final sents = _splitSentences(combined);
+        final top = sents.length <= 3 ? sents : _rankSentences(sents, topK: 3);
+        final localKeys = _extractKeywords(combined, limit: 2);
+        final title = localKeys.isNotEmpty
+            ? 'محور: ${localKeys.join(' و')}'
+            : (keywords.isNotEmpty ? keywords.first : 'ملخص المقطع');
+        out.add(
+          SummarySection(
+            title: title,
+            startMs: slice.first.startMs,
+            bullets: top,
+          ),
+        );
+      }
+      return out;
+    }
+
+    if (fallbackBullets.isEmpty) return const [];
+    final title = keywords.isNotEmpty ? keywords.take(2).join(' · ') : 'الملخص';
+    return [
+      SummarySection(
+        title: title,
+        startMs: segPairs?.isNotEmpty == true ? segPairs!.first.startMs : 0,
+        bullets: fallbackBullets.take(4).toList(),
+      ),
+    ];
+  }
+
+  static List<SummarySuggestion> _extractSuggestions(
+    List<String> actions,
+    List<String> keywords,
+  ) {
+    final out = <SummarySuggestion>[];
+    if (actions.isNotEmpty) {
+      final short = actions.first.split(' ').take(5).join(' ');
+      out.add(SummarySuggestion(type: 'reminder', label: 'تذكير: $short'));
+    }
+    final eventHit = actions.firstWhere(
+      (a) => _eventCueRegex.hasMatch(normalizeArabic(a)),
+      orElse: () => '',
+    );
+    if (eventHit.isNotEmpty) {
+      final short = eventHit.split(' ').take(4).join(' ');
+      out.add(SummarySuggestion(type: 'event', label: 'حدث: $short'));
+    } else if (keywords.isNotEmpty) {
+      out.add(SummarySuggestion(type: 'event', label: 'حدث: ${keywords.first}'));
+    }
+    return out;
   }
 
   static List<String> _splitSentences(String text) {
@@ -144,7 +233,6 @@ class OfflineSummarizer {
         .where((s) => s.length >= 16)
         .toList();
     if (parts.isNotEmpty) return parts;
-    // Fallback for unpunctuated transcripts: group into ~22-word sentences.
     final words = text.split(' ').where((w) => w.isNotEmpty).toList();
     final grouped = <String>[];
     for (var i = 0; i < words.length; i += 22) {
@@ -193,7 +281,6 @@ class OfflineSummarizer {
       norms.add(sqrt(sumSq));
     }
 
-    // Sparse-friendly similarity accumulation for TextRank.
     final weights = List.generate(n, (_) => List<double>.filled(n, 0.0));
     final rowSums = List<double>.filled(n, 0.0);
     for (var i = 0; i < n; i++) {
@@ -253,7 +340,7 @@ class OfflineSummarizer {
     return selected.map((e) => e.text).toList();
   }
 
-  static List<String> _extractKeywords(String text, {int limit = 7}) {
+  static List<String> _extractKeywords(String text, {int limit = 6}) {
     final freq = <String, int>{};
     final display = <String, String>{};
     for (final raw in text.split(RegExp(r'\s+'))) {

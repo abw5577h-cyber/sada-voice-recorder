@@ -3,8 +3,8 @@ import 'dart:io';
 import '../models/recording.dart';
 import 'offline_summarizer.dart';
 
-/// Persists recordings, bookmarks, transcripts, and summaries locally as JSON
-/// inside the app's private Android storage directory (zero network dependency).
+/// Persists recordings, bookmarks with notes, transcripts, and summaries locally
+/// as JSON inside the app's private Android storage directory.
 class RecordingRepository {
   final String? storageDir;
 
@@ -38,141 +38,178 @@ class RecordingRepository {
   }
 
   static List<RecordingItem> buildSeedRecordings() {
-    final lectureSegments = <TranscriptSegment>[
-      const TranscriptSegment(
+    const lectureSegments = <TranscriptSegment>[
+      TranscriptSegment(
         speakerId: 1,
         speakerName: 'المتحدث 1',
-        startMs: 0,
-        endMs: 18000,
+        startMs: 32000,
+        endMs: 56000,
         text:
-            'أهلاً بكم جميعاً في محاضرة هندسة الذكاء الاصطناعي المحلي على هواتف أندرويد. اليوم نراجع خطة تسجيل محاضرات مدتها ثلاث ساعات كاملة دون الحاجة للاتصال بالإنترنت وبأقل استهلاك للبطارية.',
+            'أهلاً بكم جميعاً في محاضرة هندسة الذكاء الاصطناعي المحلي على هواتف أندرويد. اليوم نراجع خطة تسجيل محاضرات مدتها ثلاث ساعات كاملة دون إنترنت وبأقل استهلاك للبطارية.',
       ),
-      const TranscriptSegment(
+      TranscriptSegment(
         speakerId: 2,
         speakerName: 'المتحدث 2',
-        startMs: 420000,
-        endMs: 441000,
+        startMs: 62000,
+        endMs: 84000,
         text:
             'ما هي أفضل صيغة صوتية لتخزين تسجيل مدته ثلاث ساعات مع الحفاظ على وضوح الكلام لمحركات تحويل الصوت إلى نص؟',
       ),
-      const TranscriptSegment(
+      TranscriptSegment(
         speakerId: 1,
         speakerName: 'المتحدث 1',
-        startMs: 442000,
-        endMs: 472000,
+        startMs: 85000,
+        endMs: 118000,
         text:
-            'ننصح باعتماد صيغة AAC-LC أحادية القناة بتردد 16 كيلوهرتز ومعدل بت 48 كيلوبت في الثانية لأن حجم ثلاث ساعات لا يتجاوز 65 ميجابايت فقط. كما يجب تشغيل خدمة خلفية مع WakeLock لضمان استمرار التسجيل عند قفل الشاشة.',
+            'ننصح باعتماد صيغة AAC-LC أحادية القناة بتردد 16 كيلوهرتز ومعدل بت 48 كيلوبت لأن حجم ثلاث ساعات لا يتجاوز 65 ميجابايت فقط. كما يجب تشغيل خدمة خلفية مع WakeLock عند قفل الشاشة.',
       ),
-      const TranscriptSegment(
-        speakerId: 3,
-        speakerName: 'المتحدث 3',
-        startMs: 2810000,
-        endMs: 2834000,
-        text:
-            'وكيف نحقق سرعة فائقة في نسخ ملف ثلاث ساعات محلياً بدون خوادم خارجية؟',
-      ),
-      const TranscriptSegment(
-        speakerId: 1,
-        speakerName: 'المتحدث 1',
-        startMs: 2835000,
-        endMs: 2870000,
-        text:
-            'أوصى الفريق بدمج كاشف الصمت Silero VAD لتخطي الفراغات الصوتية وتقليل مدة المعالجة بنحو 35 بالمئة، ثم تقسيم الصوت إلى مقاطع مدة كل منها 25 ثانية ومعالجتها على محرك Whisper Q5_1 أو Sherpa-ONNX INT8 بتعليمات ARM64 NEON.',
-      ),
-      const TranscriptSegment(
+      TranscriptSegment(
         speakerId: 2,
         speakerName: 'المتحدث 2',
-        startMs: 6120000,
-        endMs: 6148000,
+        startMs: 132000,
+        endMs: 158000,
         text:
-            'وبالنسبة للتلخيص، تقرر دمج محرك TextRank العربي المجاني داخل التطبيق ليعمل في أقل من ثانية واحدة وبدون تحميل ملفات إضافية، مع دعم نموذج Qwen2.5-1.5B الاختياري عبر llama.cpp لتلخيص Map-Reduce العميق.',
+            'وكيف نحقق سرعة البرق في نسخ ملف ثلاث ساعات محلياً بدون خوادم خارجية؟',
+      ),
+      TranscriptSegment(
+        speakerId: 1,
+        speakerName: 'المتحدث 1',
+        startMs: 162000,
+        endMs: 205000,
+        text:
+            'أوصى الفريق بدمج كاشف الصمت VAD لتخطي الفراغات وتقليل المعالجة بنحو 37 بالمئة، ثم معالجة الشرائح عبر محرك Whisper Q5_1 بتعليمات ARM64 NEON.',
+      ),
+      TranscriptSegment(
+        speakerId: 3,
+        speakerName: 'المتحدث 3',
+        startMs: 240000,
+        endMs: 278000,
+        text:
+            'وبالنسبة للتلخيص، تقرر دمج محرك TextRank العربي المجاني ليعمل فوراً في أقل من ثانية واحدة دون إنترنت، مع اجتماع مراجعة يوم الخميس القادم.',
+      ),
+    ];
+
+    const travelSegments = <TranscriptSegment>[
+      TranscriptSegment(
+        speakerId: 1,
+        speakerName: 'المتحدث 1',
+        startMs: 32000,
+        endMs: 52000,
+        text: 'يجب أن نبدأ التخطيط لرحلتنا القادمة الآن وتحديد موعد الإجازة النهائي.',
+      ),
+      TranscriptSegment(
+        speakerId: 2,
+        speakerName: 'المتحدث 2',
+        startMs: 62000,
+        endMs: 80000,
+        text: 'تحققت من الرحلات الجوية والأسعار مناسبة جداً هذا الشهر مقارنة بالشهر القادم.',
+      ),
+      TranscriptSegment(
+        speakerId: 1,
+        speakerName: 'المتحدث 1',
+        startMs: 84000,
+        endMs: 108000,
+        text: 'ممتاز! اتفقنا على حجز تذاكر ذهاب وعودة واختيار الرحلة الصباحية الساعة التاسعة.',
+      ),
+      TranscriptSegment(
+        speakerId: 2,
+        speakerName: 'المتحدث 2',
+        startMs: 112000,
+        endMs: 136000,
+        text: 'فكرة رائعة. ماذا عن السكن واستئجار سيارة بكوبون خصم لتوفير الميزانية؟',
       ),
     ];
 
     final lectureText = lectureSegments.map((s) => s.text).join(' ');
+    final travelText = travelSegments.map((s) => s.text).join(' ');
 
     return [
       RecordingItem(
         id: 'seed-lecture-3h',
-        title: 'محاضرة هندسة الذكاء الاصطناعي المحلي',
+        title: 'محاضرة الذكاء الاصطناعي المحلي',
         groupLabel: 'اليوم',
-        dateLabel: '16 يونيو 2026 • 14:20',
+        dateLabel: 'اليوم 1:36 م',
         filePath: null,
         durationMs: 10_694_000, // 02:58:14 (~3 hours)
         sizeBytes: 67_300_000,
-        mode: RecordingMode.interview,
-        bookmarksMs: const [420000, 2810000, 6120000],
+        mode: RecordingMode.standard,
+        bookmarksMs: const [38000, 85000, 162000],
+        bookmarks: const [
+          BookmarkEntry(
+            timeMs: 38000,
+            quote: 'اليوم نراجع خطة تسجيل محاضرات ثلاث ساعات بدون إنترنت...',
+            note: '',
+          ),
+          BookmarkEntry(
+            timeMs: 85000,
+            quote: 'اعتماد صيغة AAC-LC أحادية القناة 16 كيلوهرتز...',
+            note: 'مراجعة إعدادات الجودة وحجم الـ 65MB قبل الإطلاق',
+          ),
+          BookmarkEntry(
+            timeMs: 162000,
+            quote: 'دمج كاشف الصمت VAD لتقليل المعالجة بنسبة 37%...',
+            note: '',
+          ),
+        ],
         segments: lectureSegments,
-        summary: OfflineSummarizer.summarize(lectureText, maxBullets: 3),
+        summary: OfflineSummarizer.summarize(
+          lectureText,
+          segments: lectureSegments,
+          maxBullets: 5,
+        ),
         isTranscribed: true,
         speedLabel: '14.2x',
         isDemoData: true,
       ),
-      const RecordingItem(
+      RecordingItem(
         id: 'seed-travel',
         title: 'مقابلة خطة السفر والميزانية',
         groupLabel: 'اليوم',
-        dateLabel: '16 يونيو 2026 • 10:02',
+        dateLabel: 'اليوم 8:34 ص',
         filePath: null,
-        durationMs: 158_000,
-        sizeBytes: 1_150_000,
+        durationMs: 730_000, // 12:10
+        sizeBytes: 4_350_000,
         mode: RecordingMode.interview,
-        bookmarksMs: [38000, 102000],
-        segments: [
-          TranscriptSegment(
-            speakerId: 1,
-            speakerName: 'المتحدث 1',
-            startMs: 3000,
-            endMs: 19000,
-            text:
-                'نحتاج أن نبدأ التخطيط لرحلتنا القادمة الآن وتحديد موعد الإجازة النهائي.',
+        bookmarksMs: const [32000, 84000],
+        bookmarks: const [
+          BookmarkEntry(
+            timeMs: 32000,
+            quote: 'يجب أن نبدأ التخطيط لرحلتنا القادمة الآن...',
+            note: '',
           ),
-          TranscriptSegment(
-            speakerId: 2,
-            speakerName: 'المتحدث 2',
-            startMs: 21000,
-            endMs: 36000,
-            text:
-                'تحققت من الرحلات الجوية والأسعار ممتازة ومناسبة هذا الشهر مقارنة بالشهر القادم.',
-          ),
-          TranscriptSegment(
-            speakerId: 1,
-            speakerName: 'المتحدث 1',
-            startMs: 38000,
-            endMs: 58000,
-            text:
-                'ممتاز! اتفقنا على حجز تذاكر ذهاب وعودة واختيار الرحلة الصباحية الساعة الثامنة.',
-          ),
-          TranscriptSegment(
-            speakerId: 2,
-            speakerName: 'المتحدث 2',
-            startMs: 102000,
-            endMs: 128000,
-            text:
-                'يجب أيضاً حجز سكن قريب من وسط المدينة لتقليل تكاليف المواصلات اليومية.',
+          BookmarkEntry(
+            timeMs: 84000,
+            quote: 'حجز تذاكر ذهاب وعودة الساعة التاسعة صباحاً...',
+            note: 'اختيار مقعد بجانب النافذة على رحلة الساعة 9 صباحاً',
           ),
         ],
+        segments: travelSegments,
+        summary: OfflineSummarizer.summarize(
+          travelText,
+          segments: travelSegments,
+          maxBullets: 4,
+        ),
         isTranscribed: true,
         speedLabel: '18.5x',
         isDemoData: true,
       ),
-      const RecordingItem(
+      RecordingItem(
         id: 'seed-recipe',
-        title: 'وصفة تحضير المعكرونة بالصلصة',
+        title: 'ملاحظات سريعة — قائمة التسوق',
         groupLabel: 'هذا الأسبوع',
-        dateLabel: '14 يونيو 2026 • 19:45',
+        dateLabel: '14 يونيو 1:36 م',
         filePath: null,
-        durationMs: 84_000,
-        sizeBytes: 620_000,
-        mode: RecordingMode.standard,
-        segments: [
+        durationMs: 186_000, // 3:06
+        sizeBytes: 1_120_000,
+        mode: RecordingMode.speechToText,
+        segments: const [
           TranscriptSegment(
             speakerId: 1,
             speakerName: 'المتحدث 1',
             startMs: 0,
-            endMs: 32000,
+            endMs: 38000,
             text:
-                'المكونات المطلوبة: أربع حبات طماطم طازجة، فصان من الثوم، زيت زيتون بكر، ريحان طازج، ومعكرونة سباغيتي.',
+                'خبز، حليب، بيض، زيت زيتون بكر، طماطم طازجة، ريحان، خضروات، ومعكرونة سباغيتي.',
           ),
         ],
         isTranscribed: true,

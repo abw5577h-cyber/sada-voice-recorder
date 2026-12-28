@@ -8,7 +8,6 @@ import 'screens/models_screen.dart';
 import 'screens/player_transcript_screen.dart';
 import 'screens/record_screen.dart';
 import 'screens/recordings_list_screen.dart';
-import 'screens/summary_screen.dart';
 import 'services/native_audio_bridge.dart';
 import 'services/recording_repository.dart';
 
@@ -29,13 +28,11 @@ class _SadaRecorderAppState extends State<SadaRecorderApp> {
   RecordingRepository _repository = RecordingRepository();
 
   bool _darkMode = false;
-  int _tabIndex = 1; // Opens on iconic Record screen like Samsung Voice Recorder.
   String _activeModelId = 'whisper-base-q5';
   String? _storageDir;
   String? _savedModelPath;
   WhisperEngineStatus _engineStatus = WhisperEngineStatus.fromMap(null);
   List<RecordingItem> _recordings = RecordingRepository.buildSeedRecordings();
-  String _selectedRecordingId = 'seed-lecture-3h';
 
   @override
   void initState() {
@@ -70,10 +67,7 @@ class _SadaRecorderAppState extends State<SadaRecorderApp> {
 
     if (!mounted) return;
     setState(() {
-      if (loaded.isNotEmpty) {
-        _recordings = loaded;
-        _selectedRecordingId = loaded.first.id;
-      }
+      if (loaded.isNotEmpty) _recordings = loaded;
       _savedModelPath = savedModel;
       _activeModelId = activeId;
       _engineStatus = status;
@@ -107,17 +101,103 @@ class _SadaRecorderAppState extends State<SadaRecorderApp> {
     await _refreshWhisperStatus();
   }
 
-  RecordingItem get _selectedRecording => _recordings.firstWhere(
-        (r) => r.id == _selectedRecordingId,
-        orElse: () => _recordings.first,
-      );
-
   Future<void> _saveRecordings(List<RecordingItem> next) async {
     setState(() => _recordings = next);
     await _repository.saveAll(next);
   }
 
-  Future<void> _importAudioFile() async {
+  Future<void> _upsertRecording(RecordingItem updated) async {
+    final next = _recordings.map((r) => r.id == updated.id ? updated : r).toList();
+    await _saveRecordings(next);
+  }
+
+  Future<void> _deleteRecording(String id) async {
+    final next = _recordings.where((r) => r.id != id).toList();
+    await _saveRecordings(next);
+  }
+
+  void _openPlayer(BuildContext navContext, RecordingItem rec) {
+    Navigator.push(
+      navContext,
+      MaterialPageRoute<void>(
+        builder: (_) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: PlayerTranscriptScreen(
+            recording: rec,
+            bridge: _bridge,
+            engineStatus: _engineStatus,
+            activeModelId: _activeModelId,
+            isDark: _darkMode,
+            onRecordingUpdated: _upsertRecording,
+            onOpenModels: () => _openModels(navContext),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openRecorder(BuildContext navContext) {
+    Navigator.push(
+      navContext,
+      MaterialPageRoute<void>(
+        builder: (routeCtx) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: RecordScreen(
+            bridge: _bridge,
+            isDark: _darkMode,
+            onToggleTheme: () => setState(() => _darkMode = !_darkMode),
+            onBack: () => Navigator.pop(routeCtx),
+            onRecordingSaved: (saved) async {
+              await _saveRecordings([saved, ..._recordings]);
+              if (!navContext.mounted) return;
+              Navigator.pushReplacement(
+                routeCtx,
+                MaterialPageRoute<void>(
+                  builder: (_) => Directionality(
+                    textDirection: TextDirection.rtl,
+                    child: PlayerTranscriptScreen(
+                      recording: saved,
+                      bridge: _bridge,
+                      engineStatus: _engineStatus,
+                      activeModelId: _activeModelId,
+                      isDark: _darkMode,
+                      onRecordingUpdated: _upsertRecording,
+                      onOpenModels: () => _openModels(navContext),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openModels(BuildContext navContext) {
+    Navigator.push(
+      navContext,
+      MaterialPageRoute<void>(
+        builder: (_) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: ModelsScreen(
+            bridge: _bridge,
+            activeModelId: _activeModelId,
+            engineStatus: _engineStatus,
+            savedModelPath: _savedModelPath,
+            onSelectModel: (id) async {
+              setState(() => _activeModelId = id);
+              await _persistSettings();
+            },
+            onModelImported: _onModelImported,
+            onRefreshStatus: _refreshWhisperStatus,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _importAudioFile(BuildContext navContext) async {
     final imported = await _bridge.pickAudioFile();
     if (imported == null) return;
     final item = RecordingItem(
@@ -132,136 +212,49 @@ class _SadaRecorderAppState extends State<SadaRecorderApp> {
       isTranscribed: false,
     );
     await _saveRecordings([item, ..._recordings]);
-    setState(() {
-      _selectedRecordingId = item.id;
-      _tabIndex = 3; // Jump directly to ultra-fast transcription & summary tab.
-    });
+    if (!navContext.mounted) return;
+    _openPlayer(navContext, item);
   }
 
   @override
   Widget build(BuildContext context) {
-    const seed = Color(0xFFE8282B);
-    final lightTheme = ThemeData(
-      useMaterial3: true,
-      brightness: Brightness.light,
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: seed,
-        brightness: Brightness.light,
-      ),
-      scaffoldBackgroundColor: const Color(0xFFF5F5F7),
-    );
-    final darkTheme = ThemeData(
-      useMaterial3: true,
-      brightness: Brightness.dark,
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: seed,
-        brightness: Brightness.dark,
-      ),
-      scaffoldBackgroundColor: const Color(0xFF0C0707),
-    );
-
+    const seed = Color(0xFFEA3A2E);
     return MaterialApp(
-      title: 'صدى — مسجل الصوت الذكي',
+      title: 'صدى — مسجل الصوت',
       debugShowCheckedModeBanner: false,
-      theme: lightTheme,
-      darkTheme: darkTheme,
-      themeMode: _darkMode ? ThemeMode.dark : ThemeMode.light,
-      builder: (context, child) {
-        return Directionality(
-          textDirection: TextDirection.rtl,
-          child: child ?? const SizedBox.shrink(),
-        );
-      },
-      home: Scaffold(
-        body: IndexedStack(
-          index: _tabIndex,
-          children: [
-            RecordingsListScreen(
-              recordings: _recordings,
-              onOpenRecording: (rec) {
-                setState(() {
-                  _selectedRecordingId = rec.id;
-                  _tabIndex = 2;
-                });
-              },
-              onStartNewRecording: () => setState(() => _tabIndex = 1),
-              onImportAudio: _importAudioFile,
-            ),
-            RecordScreen(
-              bridge: _bridge,
-              isDark: _darkMode,
-              onToggleTheme: () => setState(() => _darkMode = !_darkMode),
-              onRecordingSaved: (saved) async {
-                await _saveRecordings([saved, ..._recordings]);
-                setState(() {
-                  _selectedRecordingId = saved.id;
-                  _tabIndex = 3; // Open Summary & Transcription screen right after saving.
-                });
-              },
-            ),
-            PlayerTranscriptScreen(
-              recording: _selectedRecording,
-              bridge: _bridge,
-              onOpenSummary: () => setState(() => _tabIndex = 3),
-            ),
-            SummaryScreen(
-              recording: _selectedRecording,
-              bridge: _bridge,
-              engineStatus: _engineStatus,
-              activeModelId: _activeModelId,
-              onRecordingUpdated: (updated) async {
-                final next = _recordings
-                    .map((r) => r.id == updated.id ? updated : r)
-                    .toList();
-                await _saveRecordings(next);
-              },
-              onOpenModels: () => setState(() => _tabIndex = 4),
-            ),
-            ModelsScreen(
-              bridge: _bridge,
-              activeModelId: _activeModelId,
-              engineStatus: _engineStatus,
-              savedModelPath: _savedModelPath,
-              onSelectModel: (id) async {
-                setState(() => _activeModelId = id);
-                await _persistSettings();
-              },
-              onModelImported: _onModelImported,
-              onRefreshStatus: _refreshWhisperStatus,
-            ),
-          ],
+      theme: ThemeData(
+        useMaterial3: true,
+        brightness: Brightness.light,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: seed,
+          brightness: Brightness.light,
         ),
-        bottomNavigationBar: NavigationBar(
-          selectedIndex: _tabIndex,
-          onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
-          indicatorColor: const Color(0xFFE8282B).withValues(alpha: 0.16),
-          destinations: const [
-            NavigationDestination(
-              icon: Icon(Icons.list_alt_outlined),
-              selectedIcon: Icon(Icons.list_alt_rounded, color: Color(0xFFE8282B)),
-              label: 'التسجيلات',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.mic_none_rounded),
-              selectedIcon: Icon(Icons.mic_rounded, color: Color(0xFFE8282B)),
-              label: 'تسجيل',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.subtitles_outlined),
-              selectedIcon: Icon(Icons.subtitles_rounded, color: Color(0xFFE8282B)),
-              label: 'النص',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.auto_awesome_outlined),
-              selectedIcon: Icon(Icons.auto_awesome, color: Color(0xFFE8282B)),
-              label: 'التلخيص',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.tune_outlined),
-              selectedIcon: Icon(Icons.tune_rounded, color: Color(0xFFE8282B)),
-              label: 'النماذج',
-            ),
-          ],
+        scaffoldBackgroundColor: const Color(0xFFF6F4F7),
+      ),
+      darkTheme: ThemeData(
+        useMaterial3: true,
+        brightness: Brightness.dark,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: seed,
+          brightness: Brightness.dark,
+        ),
+        scaffoldBackgroundColor: const Color(0xFF0E0909),
+      ),
+      themeMode: _darkMode ? ThemeMode.dark : ThemeMode.light,
+      home: Builder(
+        builder: (navCtx) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: RecordingsListScreen(
+            recordings: _recordings,
+            engineStatus: _engineStatus,
+            isDark: _darkMode,
+            onOpenRecording: (rec) => _openPlayer(navCtx, rec),
+            onStartNewRecording: () => _openRecorder(navCtx),
+            onImportAudio: () => _importAudioFile(navCtx),
+            onOpenModels: () => _openModels(navCtx),
+            onToggleTheme: () => setState(() => _darkMode = !_darkMode),
+            onDeleteRecording: _deleteRecording,
+          ),
         ),
       ),
     );
