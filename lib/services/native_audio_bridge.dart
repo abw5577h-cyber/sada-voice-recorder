@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
+
+import '../models/recording.dart';
 
 class AmplitudeEvent {
   final double amplitude;
@@ -16,24 +19,140 @@ class AmplitudeEvent {
   });
 }
 
+class NativeWhisperEvent {
+  final int processedChunks;
+  final int totalChunks;
+  final double silenceRemovedPct;
+  final double speedMultiplier;
+  final List<TranscriptSegment> segments;
+  final bool isCompleted;
+  final String? errorMessage;
+
+  const NativeWhisperEvent({
+    this.processedChunks = 0,
+    this.totalChunks = 0,
+    this.silenceRemovedPct = 0.0,
+    this.speedMultiplier = 0.0,
+    this.segments = const [],
+    this.isCompleted = false,
+    this.errorMessage,
+  });
+
+  bool get isError => errorMessage != null;
+  double get fraction =>
+      totalChunks <= 0 ? 0.0 : (processedChunks / totalChunks).clamp(0.0, 1.0);
+}
+
+class WhisperEngineStatus {
+  final bool nativeLibAvailable;
+  final bool whisperCompiled;
+  final String? loadedModelPath;
+  final int cpuCores;
+  final int recommendedThreads;
+
+  const WhisperEngineStatus({
+    required this.nativeLibAvailable,
+    required this.whisperCompiled,
+    required this.loadedModelPath,
+    required this.cpuCores,
+    required this.recommendedThreads,
+  });
+
+  bool get isReadyToTranscribe =>
+      nativeLibAvailable && whisperCompiled && (loadedModelPath?.isNotEmpty ?? false);
+
+  factory WhisperEngineStatus.fromMap(Map<String, dynamic>? map) {
+    if (map == null) {
+      return const WhisperEngineStatus(
+        nativeLibAvailable: false,
+        whisperCompiled: false,
+        loadedModelPath: null,
+        cpuCores: 0,
+        recommendedThreads: 2,
+      );
+    }
+    return WhisperEngineStatus(
+      nativeLibAvailable: (map['nativeLibAvailable'] as bool?) ?? false,
+      whisperCompiled: (map['whisperCompiled'] as bool?) ?? false,
+      loadedModelPath: map['loadedModelPath'] as String?,
+      cpuCores: (map['cpuCores'] as num?)?.toInt() ?? 0,
+      recommendedThreads: (map['recommendedThreads'] as num?)?.toInt() ?? 2,
+    );
+  }
+}
+
 class NativeAudioBridge {
   static const MethodChannel _channel = MethodChannel('com.sada.recorder/audio');
   static const EventChannel _ampChannel =
       EventChannel('com.sada.recorder/amplitude');
 
+  Stream<Map<String, dynamic>>? _rawBroadcast;
   Stream<AmplitudeEvent>? _ampStream;
+  Stream<NativeWhisperEvent>? _whisperStream;
+
+  /// Single shared broadcast stream from the native EventChannel so both
+  /// RecordScreen and SummaryScreen can listen simultaneously without conflicts.
+  Stream<Map<String, dynamic>> get rawEventStream {
+    _rawBroadcast ??= _ampChannel
+        .receiveBroadcastStream()
+        .map((event) => Map<String, dynamic>.from(event as Map))
+        .asBroadcastStream();
+    return _rawBroadcast!;
+  }
 
   Stream<AmplitudeEvent> get amplitudeStream {
-    _ampStream ??= _ampChannel.receiveBroadcastStream().map((event) {
-      final map = Map<String, dynamic>.from(event as Map);
-      return AmplitudeEvent(
-        amplitude: (map['amplitude'] as num?)?.toDouble() ?? 0.0,
-        elapsedMs: (map['elapsedMs'] as num?)?.toInt() ?? 0,
-        isPaused: (map['isPaused'] as bool?) ?? false,
-        maxDurationReached: map['event'] == 'max_duration_reached',
-      );
-    });
+    _ampStream ??= rawEventStream
+        .where((map) {
+          final ev = map['event'];
+          return ev != 'whisper_progress' && ev != 'whisper_error';
+        })
+        .map(
+          (map) => AmplitudeEvent(
+            amplitude: (map['amplitude'] as num?)?.toDouble() ?? 0.0,
+            elapsedMs: (map['elapsedMs'] as num?)?.toInt() ?? 0,
+            isPaused: (map['isPaused'] as bool?) ?? false,
+            maxDurationReached: map['event'] == 'max_duration_reached',
+          ),
+        );
     return _ampStream!;
+  }
+
+  Stream<NativeWhisperEvent> get whisperEventStream {
+    _whisperStream ??= rawEventStream
+        .where((map) {
+          final ev = map['event'];
+          return ev == 'whisper_progress' || ev == 'whisper_error';
+        })
+        .map((map) {
+          if (map['event'] == 'whisper_error') {
+            return NativeWhisperEvent(
+              errorMessage: (map['message'] as String?) ?? 'خطأ أثناء النسخ المحلي',
+            );
+          }
+          final segsRaw = map['segmentsJson'] as String? ?? '[]';
+          final parsed = <TranscriptSegment>[];
+          try {
+            final list = jsonDecode(segsRaw) as List<dynamic>;
+            for (final item in list) {
+              if (item is Map) {
+                parsed.add(
+                  TranscriptSegment.fromJson(Map<String, dynamic>.from(item)),
+                );
+              }
+            }
+          } catch (_) {}
+
+          return NativeWhisperEvent(
+            processedChunks: (map['processedChunks'] as num?)?.toInt() ?? 0,
+            totalChunks: (map['totalChunks'] as num?)?.toInt() ?? 0,
+            silenceRemovedPct:
+                (map['silenceRemovedPct'] as num?)?.toDouble() ?? 0.0,
+            speedMultiplier: (map['speedMultiplier'] as num?)?.toDouble() ?? 0.0,
+            segments: parsed,
+            isCompleted: (map['isCompleted'] as bool?) ?? false,
+          );
+        });
+    return _whisperStream!;
   }
 
   Future<String?> getStorageDir() async {
@@ -83,8 +202,7 @@ class NativeAudioBridge {
 
   Future<Map<String, dynamic>?> stopRecording() async {
     try {
-      final raw = await _channel.invokeMapMethod<String, dynamic>('stopRecording');
-      return raw;
+      return await _channel.invokeMapMethod<String, dynamic>('stopRecording');
     } catch (_) {
       return null;
     }
@@ -140,11 +258,13 @@ class NativeAudioBridge {
     }
   }
 
-  Future<Map<String, dynamic>?> getWhisperStatus() async {
+  Future<WhisperEngineStatus> getWhisperStatus() async {
     try {
-      return await _channel.invokeMapMethod<String, dynamic>('getWhisperStatus');
+      final raw =
+          await _channel.invokeMapMethod<String, dynamic>('getWhisperStatus');
+      return WhisperEngineStatus.fromMap(raw);
     } catch (_) {
-      return null;
+      return WhisperEngineStatus.fromMap(null);
     }
   }
 

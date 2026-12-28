@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'models/recording.dart';
@@ -28,6 +31,9 @@ class _SadaRecorderAppState extends State<SadaRecorderApp> {
   bool _darkMode = false;
   int _tabIndex = 1; // Opens on iconic Record screen like Samsung Voice Recorder.
   String _activeModelId = 'whisper-base-q5';
+  String? _storageDir;
+  String? _savedModelPath;
+  WhisperEngineStatus _engineStatus = WhisperEngineStatus.fromMap(null);
   List<RecordingItem> _recordings = RecordingRepository.buildSeedRecordings();
   String _selectedRecordingId = 'seed-lecture-3h';
 
@@ -37,15 +43,68 @@ class _SadaRecorderAppState extends State<SadaRecorderApp> {
     _initLocalStorage();
   }
 
+  File? get _settingsFile =>
+      _storageDir == null ? null : File('$_storageDir/sada_settings.json');
+
   Future<void> _initLocalStorage() async {
     final dir = await _bridge.getStorageDir();
+    _storageDir = dir;
     _repository = RecordingRepository(storageDir: dir);
     final loaded = await _repository.loadAll();
-    if (!mounted || loaded.isEmpty) return;
+
+    String? savedModel;
+    String activeId = _activeModelId;
+    try {
+      final sf = _settingsFile;
+      if (sf != null && await sf.exists()) {
+        final map = jsonDecode(await sf.readAsString()) as Map<String, dynamic>;
+        savedModel = map['modelPath'] as String?;
+        activeId = (map['activeModelId'] as String?) ?? activeId;
+      }
+    } catch (_) {}
+
+    if (savedModel != null && await File(savedModel).exists()) {
+      await _bridge.loadWhisperModel(savedModel);
+    }
+    final status = await _bridge.getWhisperStatus();
+
+    if (!mounted) return;
     setState(() {
-      _recordings = loaded;
-      _selectedRecordingId = loaded.first.id;
+      if (loaded.isNotEmpty) {
+        _recordings = loaded;
+        _selectedRecordingId = loaded.first.id;
+      }
+      _savedModelPath = savedModel;
+      _activeModelId = activeId;
+      _engineStatus = status;
     });
+  }
+
+  Future<void> _persistSettings() async {
+    try {
+      final sf = _settingsFile;
+      if (sf == null) return;
+      await sf.parent.create(recursive: true);
+      await sf.writeAsString(
+        jsonEncode({
+          'activeModelId': _activeModelId,
+          'modelPath': _savedModelPath,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _refreshWhisperStatus() async {
+    final status = await _bridge.getWhisperStatus();
+    if (!mounted) return;
+    setState(() => _engineStatus = status);
+  }
+
+  Future<void> _onModelImported(String path) async {
+    setState(() => _savedModelPath = path);
+    await _persistSettings();
+    await _bridge.loadWhisperModel(path);
+    await _refreshWhisperStatus();
   }
 
   RecordingItem get _selectedRecording => _recordings.firstWhere(
@@ -136,7 +195,7 @@ class _SadaRecorderAppState extends State<SadaRecorderApp> {
                 await _saveRecordings([saved, ..._recordings]);
                 setState(() {
                   _selectedRecordingId = saved.id;
-                  _tabIndex = 2;
+                  _tabIndex = 3; // Open Summary & Transcription screen right after saving.
                 });
               },
             ),
@@ -147,6 +206,8 @@ class _SadaRecorderAppState extends State<SadaRecorderApp> {
             ),
             SummaryScreen(
               recording: _selectedRecording,
+              bridge: _bridge,
+              engineStatus: _engineStatus,
               activeModelId: _activeModelId,
               onRecordingUpdated: (updated) async {
                 final next = _recordings
@@ -154,10 +215,19 @@ class _SadaRecorderAppState extends State<SadaRecorderApp> {
                     .toList();
                 await _saveRecordings(next);
               },
+              onOpenModels: () => setState(() => _tabIndex = 4),
             ),
             ModelsScreen(
+              bridge: _bridge,
               activeModelId: _activeModelId,
-              onSelectModel: (id) => setState(() => _activeModelId = id),
+              engineStatus: _engineStatus,
+              savedModelPath: _savedModelPath,
+              onSelectModel: (id) async {
+                setState(() => _activeModelId = id);
+                await _persistSettings();
+              },
+              onModelImported: _onModelImported,
+              onRefreshStatus: _refreshWhisperStatus,
             ),
           ],
         ),
