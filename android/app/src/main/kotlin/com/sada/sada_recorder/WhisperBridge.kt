@@ -149,7 +149,28 @@ object WhisperBridge {
                     totalSilenceRemovedPct =
                         (totalSilenceRemovedPct * (windowsSeen - 1) +
                             vadJson.optDouble("silenceRemovedPct", 0.0)) / windowsSeen
-                    val chunks = vadJson.optJSONArray("chunks") ?: JSONArray()
+                    val vadChunks = vadJson.optJSONArray("chunks") ?: JSONArray()
+                    val chunks = if (vadChunks.length() > 0 || pcmWindow.size < 1600) {
+                        vadChunks
+                    } else {
+                        // Quiet-speech safety net: decode the window directly in 25s chunks
+                        val fallback = JSONArray()
+                        val winSamples = 16_000 * 25
+                        val stepSamples = 16_000 * 24
+                        var cursor = 0
+                        while (cursor < pcmWindow.size) {
+                            val end = min(pcmWindow.size, cursor + winSamples)
+                            val arr = JSONArray()
+                            arr.put((cursor * 1000L) / 16_000L)
+                            arr.put((end * 1000L) / 16_000L)
+                            arr.put(cursor)
+                            arr.put(end)
+                            fallback.put(arr)
+                            if (end >= pcmWindow.size) break
+                            cursor += stepSamples
+                        }
+                        fallback
+                    }
 
                     for (i in 0 until chunks.length()) {
                         if (cancelFlag.get()) return@decodeTo16kMonoStreaming false

@@ -290,9 +290,16 @@ class _PlayerTranscriptScreenState extends State<PlayerTranscriptScreen> {
 
   Future<void> _startRealTranscription() async {
     if (_isTranscribing) return;
+    var status = await widget.bridge.getWhisperStatus();
+    if (!status.isReadyToTranscribe && status.whisperCompiled) {
+      final path = await widget.bridge.ensureBundledModel();
+      if (path != null) {
+        status = await widget.bridge.getWhisperStatus();
+      }
+    }
     if (!_rec.isDemoData &&
         _rec.filePath != null &&
-        widget.engineStatus.isReadyToTranscribe) {
+        status.isReadyToTranscribe) {
       setState(() {
         _isTranscribing = true;
         _transProgress = 0.02;
@@ -305,11 +312,12 @@ class _PlayerTranscriptScreenState extends State<PlayerTranscriptScreen> {
       return;
     }
 
-    if (!widget.engineStatus.isReadyToTranscribe) {
+    if (!status.isReadyToTranscribe) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: const Text(
-            'استورد ملف نموذج ggml-*.bin من النماذج لتشغيل النسخ الفعلي بدون إنترنت.',
+            'جارٍ تهيئة نموذج النسخ المحلي... جرّب مرة أخرى أو افتح النماذج لاستيراد ggml-base-q5_1.bin.',
           ),
           action: SnackBarAction(
             label: 'النماذج',
@@ -320,6 +328,7 @@ class _PlayerTranscriptScreenState extends State<PlayerTranscriptScreen> {
       return;
     }
 
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text('هذا مثال تجريبي — سجّل صوتاً أو استورد ملفاً صوتياً لنسخه فعلياً.'),

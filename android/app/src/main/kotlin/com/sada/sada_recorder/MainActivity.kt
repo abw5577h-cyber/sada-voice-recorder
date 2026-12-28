@@ -125,19 +125,7 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "stopRecording" -> {
-                        val path = RecordingService.currentFilePath
-                        val elapsed = RecordingService.elapsedMs
-                        startService(Intent(this, RecordingService::class.java).apply {
-                            action = RecordingService.ACTION_STOP
-                        })
-                        val sizeBytes = if (path != null) File(path).length() else 0L
-                        result.success(
-                            mapOf(
-                                "filePath" to path,
-                                "durationMs" to elapsed,
-                                "sizeBytes" to sizeBytes
-                            )
-                        )
+                        result.success(RecordingService.stopNow())
                     }
                     "play" -> {
                         val path = call.argument<String>("filePath")
@@ -197,6 +185,28 @@ class MainActivity : FlutterActivity() {
                         startActivityForResult(intent, REQ_PICK_MODEL)
                     }
                     "getWhisperStatus" -> result.success(WhisperBridge.getStatusMap())
+                    "ensureBundledModel" -> {
+                        Thread {
+                            try {
+                                val modelDir = File(filesDir, "sada_models")
+                                if (!modelDir.exists()) modelDir.mkdirs()
+                                val dest = File(modelDir, "ggml-tiny-q5_1.bin")
+                                if (!dest.exists() || dest.length() < 10_000_000L) {
+                                    assets.open("models/ggml-tiny-q5_1.bin").use { input ->
+                                        FileOutputStream(dest).use { output ->
+                                            input.copyTo(output, 1024 * 64)
+                                        }
+                                    }
+                                }
+                                val ok = WhisperBridge.loadModel(dest.absolutePath, false)
+                                mainHandler.post {
+                                    result.success(if (ok) dest.absolutePath else null)
+                                }
+                            } catch (_: Exception) {
+                                mainHandler.post { result.success(null) }
+                            }
+                        }.start()
+                    }
                     "loadWhisperModel" -> {
                         val path = call.argument<String>("modelPath")
                         val useGpu = call.argument<Boolean>("useGpu") ?: true

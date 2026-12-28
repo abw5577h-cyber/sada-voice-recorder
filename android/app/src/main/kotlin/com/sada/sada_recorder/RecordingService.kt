@@ -63,6 +63,23 @@ class RecordingService : Service() {
 
         var onAmplitudeUpdate: ((Double, Long) -> Unit)? = null
         var onMaxDurationReached: ((String?) -> Unit)? = null
+
+        @Volatile
+        private var activeInstance: RecordingService? = null
+
+        /** Synchronously stops and flushes the MP4/M4A file header (moov atom). */
+        fun stopNow(): Map<String, Any?> {
+            val inst = activeInstance
+            val savedPath = inst?.stopInternal() ?: currentFilePath
+            val dur = elapsedMs
+            inst?.stopSelf()
+            val sizeBytes = if (savedPath != null) File(savedPath).length() else 0L
+            return mapOf(
+                "filePath" to savedPath,
+                "durationMs" to dur,
+                "sizeBytes" to sizeBytes
+            )
+        }
     }
 
     private var recorder: MediaRecorder? = null
@@ -107,6 +124,7 @@ class RecordingService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         createNotificationChannel()
     }
 
@@ -321,6 +339,7 @@ class RecordingService : Service() {
 
     override fun onDestroy() {
         if (isRecording) stopInternal()
+        if (activeInstance === this) activeInstance = null
         super.onDestroy()
     }
 

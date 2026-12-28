@@ -36,13 +36,21 @@ jobs:
           chmod +x scripts/setup_whisper_cpp.sh
           ./scripts/setup_whisper_cpp.sh
 
+      - name: Bundle free offline Whisper Tiny model (works immediately after install)
+        run: |
+          mkdir -p android/app/src/main/assets/models
+          curl -fL --retry 3 --retry-delay 2 \
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin" \
+            -o android/app/src/main/assets/models/ggml-tiny-q5_1.bin
+          ls -lh android/app/src/main/assets/models/ggml-tiny-q5_1.bin
+
       - name: Fetch dependencies, analyze & test
         run: |
           flutter pub get
           flutter analyze
           flutter test
 
-      - name: Build Android APK (ARM64 release)
+      - name: Build Android APK (ARM64 release with bundled offline model)
         run: flutter build apk --release --target-platform android-arm64
 
       - name: Upload downloadable APK

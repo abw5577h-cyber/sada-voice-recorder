@@ -24,12 +24,12 @@ struct VadStats {
 struct VadConfig {
     int sampleRate = 16000;
     int frameMs = 30;             // 480 samples per frame @ 16kHz
-    float energyFloor = 0.008f;   // Minimum RMS threshold for speech
-    float adaptiveFactor = 2.4f;  // Multiplier over estimated noise floor
-    float maxZcrSpeech = 0.45f;   // Reject pure high-frequency hiss/static
-    int minSpeechMs = 250;        // Ignore ultra-short clicks/pops
-    int padSilenceMs = 240;       // Keep brief context around words
-    int mergeGapMs = 600;         // Merge closely spaced phrases
+    float energyFloor = 0.002f;   // Sensitive enough for quiet phone mic speech
+    float adaptiveFactor = 1.8f;  // Multiplier over estimated noise floor
+    float maxZcrSpeech = 0.65f;   // Allow Arabic sibilants/fricatives without dropping speech
+    int minSpeechMs = 180;        // Keep short words/replies
+    int padSilenceMs = 300;       // Keep context around words
+    int mergeGapMs = 700;         // Merge closely spaced phrases
     int maxChunkMs = 25000;       // 25s optimal Whisper decoding window
     int overlapMs = 1000;         // 1s overlap to avoid cutting boundary words
 };

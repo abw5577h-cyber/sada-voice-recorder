@@ -61,7 +61,13 @@ class _SadaRecorderAppState extends State<SadaRecorderApp> {
     } catch (_) {}
 
     if (savedModel != null && await File(savedModel).exists()) {
-      await _bridge.loadWhisperModel(savedModel);
+      await _bridge.loadWhisperModel(savedModel, useGpu: false);
+    } else {
+      final bundled = await _bridge.ensureBundledModel();
+      if (bundled != null && bundled.isNotEmpty) {
+        savedModel = bundled;
+        activeId = 'whisper-tiny-q5';
+      }
     }
     final status = await _bridge.getWhisperStatus();
 

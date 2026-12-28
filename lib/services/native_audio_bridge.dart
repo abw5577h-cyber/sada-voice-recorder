@@ -268,6 +268,16 @@ class NativeAudioBridge {
     }
   }
 
+  /// Copies the bundled offline ggml-tiny-q5_1.bin from APK assets into app
+  /// storage (once) and loads it immediately so transcription works out of the box.
+  Future<String?> ensureBundledModel() async {
+    try {
+      return await _channel.invokeMethod<String>('ensureBundledModel');
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<bool> loadWhisperModel(String modelPath, {bool useGpu = true}) async {
     try {
       return await _channel.invokeMethod<bool>('loadWhisperModel', {

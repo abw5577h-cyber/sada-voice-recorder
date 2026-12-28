@@ -77,8 +77,8 @@ Java_com_sada_sada_1recorder_WhisperBridge_nativeLoadModel(
     }
 
     whisper_context_params cparams = whisper_context_default_params();
-    cparams.use_gpu = (useGpu == JNI_TRUE);
-    cparams.flash_attn = true; // Faster attention on modern ARM64/GPU
+    cparams.use_gpu = false;
+    cparams.flash_attn = false;
     g_ctx = whisper_init_from_file_with_params(path, cparams);
     env->ReleaseStringUTFChars(modelPathJ, path);
     return (g_ctx != nullptr) ? JNI_TRUE : JNI_FALSE;
