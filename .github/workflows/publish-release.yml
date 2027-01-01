@@ -14,7 +14,10 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - name: Download built APK artifact from run 53138437971 and attach to v2.0.0
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built APK artifact from run 53138437971 and publish v2.0.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -22,4 +25,13 @@ jobs:
           gh run download 53138437971 --repo "${{ github.repository }}" -n sada-voice-recorder-arm64-apk -D /tmp/apk
           mv /tmp/apk/app-release.apk /tmp/apk/sada-voice-recorder-arm64.apk
           ls -lh /tmp/apk/sada-voice-recorder-arm64.apk
-          gh release upload v2.0.0 /tmp/apk/sada-voice-recorder-arm64.apk --repo "${{ github.repository }}" --clobber
+          if gh release view v2.0.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v2.0.0 /tmp/apk/sada-voice-recorder-arm64.apk --repo "${{ github.repository }}" --clobber
+          else
+            gh release create v2.0.0 /tmp/apk/sada-voice-recorder-arm64.apk \
+              --repo "${{ github.repository }}" \
+              --target main \
+              --title "صدى (Sada) v2.0 — مسجل الصوت العربي بدون إنترنت" \
+              --notes "تحميل وتثبيت مباشر بضغطة واحدة بدون تسجيل دخول وبدون فك ضغط. يتضمن نموذج Whisper Small Q5_1 العربي المدمج، نسخ حي أثناء المقابلات وتحويل لنص، وحذف التسجيلات." \
+              --latest
+          fi
