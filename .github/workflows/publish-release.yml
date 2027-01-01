@@ -1,0 +1,25 @@
+name: Publish Direct APK Release
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/publish-release.yml'
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built APK artifact from run 53138437971 and attach to v2.0.0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/apk
+          gh run download 53138437971 --repo "${{ github.repository }}" -n sada-voice-recorder-arm64-apk -D /tmp/apk
+          mv /tmp/apk/app-release.apk /tmp/apk/sada-voice-recorder-arm64.apk
+          ls -lh /tmp/apk/sada-voice-recorder-arm64.apk
+          gh release upload v2.0.0 /tmp/apk/sada-voice-recorder-arm64.apk --repo "${{ github.repository }}" --clobber
