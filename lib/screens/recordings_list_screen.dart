@@ -396,7 +396,32 @@ class _SamsungRecordingCard extends StatelessWidget {
       shadowColor: Colors.black.withValues(alpha: 0.08),
       child: InkWell(
         onTap: onTap,
-        onLongPress: onDelete,
+        onLongPress: () async {
+          final ok = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('حذف التسجيل؟'),
+              content: Text(
+                'سيتم حذف «${item.title}» وملفه الصوتي نهائياً من الهاتف.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('إلغاء'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFFD9303E),
+                    foregroundColor: Colors.white,
+                  ),
+                  child: const Text('حذف'),
+                ),
+              ],
+            ),
+          );
+          if (ok == true) onDelete();
+        },
         borderRadius: BorderRadius.circular(24),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(18, 16, 18, 15),
@@ -452,6 +477,55 @@ class _SamsungRecordingCard extends StatelessWidget {
                           fontSize: 12,
                           color: muted,
                           fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(width: 4),
+                  PopupMenuButton<String>(
+                    padding: EdgeInsets.zero,
+                    icon: Icon(Icons.more_vert_rounded, color: muted, size: 20),
+                    onSelected: (v) async {
+                      if (v == 'open') onTap();
+                      if (v == 'delete') {
+                        final ok = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('حذف التسجيل؟'),
+                            content: Text(
+                              'سيتم حذف «${item.title}» وملفه الصوتي نهائياً من الهاتف.',
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx, false),
+                                child: const Text('إلغاء'),
+                              ),
+                              FilledButton(
+                                onPressed: () => Navigator.pop(ctx, true),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: const Color(0xFFD9303E),
+                                  foregroundColor: Colors.white,
+                                ),
+                                child: const Text('حذف'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (ok == true) onDelete();
+                      }
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'open', child: Text('تشغيل وعرض النص')),
+                      PopupMenuItem(
+                        value: 'delete',
+                        child: Row(
+                          children: [
+                            Icon(Icons.delete_outline_rounded,
+                                color: Color(0xFFD9303E), size: 19),
+                            SizedBox(width: 8),
+                            Text('حذف التسجيل',
+                                style: TextStyle(color: Color(0xFFD9303E))),
+                          ],
                         ),
                       ),
                     ],

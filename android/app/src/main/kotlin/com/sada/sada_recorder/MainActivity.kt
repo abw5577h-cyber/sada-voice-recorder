@@ -53,6 +53,16 @@ class MainActivity : FlutterActivity() {
                             )
                         }
                     }
+                    RecordingService.onLiveTranscript = { segmentsJson ->
+                        mainHandler.post {
+                            ampEventSink?.success(
+                                mapOf(
+                                    "event" to "live_transcript",
+                                    "segmentsJson" to segmentsJson
+                                )
+                            )
+                        }
+                    }
                     RecordingService.onMaxDurationReached = { path ->
                         mainHandler.post {
                             ampEventSink?.success(
@@ -68,6 +78,7 @@ class MainActivity : FlutterActivity() {
                 override fun onCancel(arguments: Any?) {
                     ampEventSink = null
                     RecordingService.onAmplitudeUpdate = null
+                    RecordingService.onLiveTranscript = null
                 }
             })
 
@@ -91,6 +102,9 @@ class MainActivity : FlutterActivity() {
                         val path = call.argument<String>("filePath")
                         val sampleRate = call.argument<Int>("sampleRate") ?: 16_000
                         val bitRate = call.argument<Int>("bitRate") ?: 48_000
+                        val liveTranscribe = call.argument<Boolean>("liveTranscribe") ?: false
+                        val interviewMode = call.argument<Boolean>("interviewMode") ?: false
+                        val language = call.argument<String>("language") ?: "ar"
                         if (path.isNullOrBlank()) {
                             result.error("INVALID_PATH", "Recording path is empty", null)
                             return@setMethodCallHandler
@@ -108,6 +122,9 @@ class MainActivity : FlutterActivity() {
                             putExtra(RecordingService.EXTRA_FILE_PATH, path)
                             putExtra(RecordingService.EXTRA_SAMPLE_RATE, sampleRate)
                             putExtra(RecordingService.EXTRA_BIT_RATE, bitRate)
+                            putExtra(RecordingService.EXTRA_LIVE_TRANSCRIBE, liveTranscribe)
+                            putExtra(RecordingService.EXTRA_INTERVIEW_MODE, interviewMode)
+                            putExtra(RecordingService.EXTRA_LANGUAGE, language)
                         }
                         ContextCompat.startForegroundService(this, intent)
                         result.success(true)
@@ -190,13 +207,16 @@ class MainActivity : FlutterActivity() {
                             try {
                                 val modelDir = File(filesDir, "sada_models")
                                 if (!modelDir.exists()) modelDir.mkdirs()
-                                val dest = File(modelDir, "ggml-tiny-q5_1.bin")
-                                if (!dest.exists() || dest.length() < 10_000_000L) {
-                                    assets.open("models/ggml-tiny-q5_1.bin").use { input ->
-                                        FileOutputStream(dest).use { output ->
-                                            input.copyTo(output, 1024 * 64)
+                                val dest = File(modelDir, "ggml-small-q5_1.bin")
+                                if (!dest.exists() || dest.length() < 150_000_000L) {
+                                    val tmp = File(modelDir, "ggml-small-q5_1.bin.tmp")
+                                    assets.open("models/ggml-small-q5_1.bin").use { input ->
+                                        FileOutputStream(tmp).use { output ->
+                                            input.copyTo(output, 1024 * 128)
                                         }
                                     }
+                                    if (dest.exists()) dest.delete()
+                                    tmp.renameTo(dest)
                                 }
                                 val ok = WhisperBridge.loadModel(dest.absolutePath, false)
                                 mainHandler.post {
@@ -206,6 +226,18 @@ class MainActivity : FlutterActivity() {
                                 mainHandler.post { result.success(null) }
                             }
                         }.start()
+                    }
+                    "deleteAudioFile" -> {
+                        val path = call.argument<String>("filePath")
+                        val deleted = try {
+                            if (!path.isNullOrBlank()) {
+                                val f = File(path)
+                                if (f.exists()) f.delete() else true
+                            } else true
+                        } catch (_: Exception) {
+                            false
+                        }
+                        result.success(deleted)
                     }
                     "loadWhisperModel" -> {
                         val path = call.argument<String>("modelPath")

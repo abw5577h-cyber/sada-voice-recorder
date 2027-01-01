@@ -8,13 +8,13 @@ import '../services/native_audio_bridge.dart';
 import '../widgets/waveform_painter.dart';
 
 /// Matches Samsung Voice Recorder full-screen Light & Dark Recording screen (Screenshot 1):
-/// - Clean back arrow + minimal theme toggle + mode selector pill
-/// - Huge ultra-thin timer with dimmed leading zeros (00:35.8)
-/// - Wide glowing mirrored coral-red vertical waveform
-/// - Minimal 3-button bottom bar: Bookmark+, Pause/Resume circle, Stop square
+/// - Standard mode: compact AAC-LC 48 kbps (~65 MB for 3 hours)
+/// - Interview & Speech-to-Text modes: lossless 16 kHz PCM16 WAV with REAL-TIME
+///   live Arabic Whisper transcription displayed on screen as you speak!
 class RecordScreen extends StatefulWidget {
   final NativeAudioBridge bridge;
   final bool isDark;
+  final RecordingMode initialMode;
   final VoidCallback onToggleTheme;
   final VoidCallback onBack;
   final void Function(RecordingItem saved) onRecordingSaved;
@@ -23,6 +23,7 @@ class RecordScreen extends StatefulWidget {
     super.key,
     required this.bridge,
     required this.isDark,
+    this.initialMode = RecordingMode.standard,
     required this.onToggleTheme,
     required this.onBack,
     required this.onRecordingSaved,
@@ -33,22 +34,38 @@ class RecordScreen extends StatefulWidget {
 }
 
 class _RecordScreenState extends State<RecordScreen> {
-  RecordingMode _mode = RecordingMode.standard;
+  static const List<Color> _speakerAvatars = [
+    Color(0xFFFF8FAB),
+    Color(0xFFB39DDB),
+    Color(0xFF80CBC4),
+    Color(0xFFFFCC80),
+  ];
+
+  late RecordingMode _mode;
   bool _isRecording = false;
   bool _isPaused = false;
   bool _usingNativeRecorder = false;
+  bool _modelReady = false;
   int _elapsedMs = 0;
   String? _activeFilePath;
   final List<BookmarkEntry> _bookmarks = [];
+  List<TranscriptSegment> _liveSegments = [];
   final List<double> _ampHistory = List<double>.filled(54, 0.08, growable: true);
+  final ScrollController _transcriptScroll = ScrollController();
 
   Timer? _uiTimer;
   StreamSubscription<AmplitudeEvent>? _ampSub;
+  StreamSubscription<List<TranscriptSegment>>? _liveSub;
   double _phase = 0;
+
+  bool get _isLiveMode =>
+      _mode == RecordingMode.interview || _mode == RecordingMode.speechToText;
 
   @override
   void initState() {
     super.initState();
+    _mode = widget.initialMode;
+
     _uiTimer = Timer.periodic(const Duration(milliseconds: 70), (_) {
       if (!mounted) return;
       setState(() {
@@ -77,14 +94,61 @@ class _RecordScreenState extends State<RecordScreen> {
       });
     });
 
-    // Auto-start immediately like Samsung Voice Recorder when user taps red mic button.
-    WidgetsBinding.instance.addPostFrameCallback((_) => _startOrTogglePause());
+    _liveSub = widget.bridge.liveTranscriptStream.listen((segs) {
+      if (!mounted) return;
+      setState(() => _liveSegments = segs);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_transcriptScroll.hasClients) {
+          _transcriptScroll.animateTo(
+            _transcriptScroll.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOut,
+          );
+        }
+      });
+    });
+
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _ensureModelLoaded();
+      if (mounted) await _startOrTogglePause();
+    });
+  }
+
+  Future<void> _ensureModelLoaded() async {
+    var st = await widget.bridge.getWhisperStatus();
+    if (!st.isReadyToTranscribe && st.whisperCompiled) {
+      await widget.bridge.ensureBundledModel();
+      st = await widget.bridge.getWhisperStatus();
+    }
+    if (mounted) {
+      setState(() => _modelReady = st.isReadyToTranscribe);
+    }
   }
 
   void _pushAmp(double value) {
     _ampHistory.add(value);
-    if (_ampHistory.length > 54) {
-      _ampHistory.removeAt(0);
+    if (_ampHistory.length > 54) _ampHistory.removeAt(0);
+  }
+
+  Future<void> _switchMode(RecordingMode nextMode) async {
+    if (nextMode == _mode) return;
+    final wasLive = _isLiveMode;
+    final willBeLive =
+        nextMode == RecordingMode.interview || nextMode == RecordingMode.speechToText;
+    setState(() => _mode = nextMode);
+
+    // If user toggled between Standard (AAC) and Live STT (WAV/AudioRecord) while recording,
+    // ask them to stop or restart cleanly so no partial file is lost.
+    if (_isRecording && wasLive != willBeLive) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            willBeLive
+                ? 'تم اختيار وضع النسخ الحي — اضغط حفظ وابدأ تسجيلاً جديداً لتفعيل النسخ الفوري أثناء الكلام.'
+                : 'تم التبديل للوضع القياسي للتسجيل الجديد.',
+          ),
+        ),
+      );
     }
   }
 
@@ -93,11 +157,16 @@ class _RecordScreenState extends State<RecordScreen> {
       final hasPerm = await widget.bridge.requestPermissions();
       final storageDir = await widget.bridge.getStorageDir();
       if (hasPerm && storageDir != null) {
-        final path = '$storageDir/sada_${DateTime.now().millisecondsSinceEpoch}.m4a';
+        final ext = _isLiveMode ? 'wav' : 'm4a';
+        final path =
+            '$storageDir/sada_${DateTime.now().millisecondsSinceEpoch}.$ext';
         final started = await widget.bridge.startRecording(
           filePath: path,
           sampleRate: 16000,
           bitRate: 48000,
+          liveTranscribe: _isLiveMode,
+          interviewMode: _mode == RecordingMode.interview,
+          language: 'ar',
         );
         if (started && mounted) {
           setState(() {
@@ -107,6 +176,7 @@ class _RecordScreenState extends State<RecordScreen> {
             _activeFilePath = path;
             _elapsedMs = 0;
             _bookmarks.clear();
+            _liveSegments = [];
           });
           return;
         }
@@ -118,6 +188,7 @@ class _RecordScreenState extends State<RecordScreen> {
         _usingNativeRecorder = false;
         _elapsedMs = 0;
         _bookmarks.clear();
+        _liveSegments = [];
       });
       return;
     }
@@ -135,6 +206,7 @@ class _RecordScreenState extends State<RecordScreen> {
     String? savedPath = _activeFilePath;
     int finalDurationMs = _elapsedMs;
     int sizeBytes = ((_elapsedMs / 1000.0) * 6000).round();
+    List<TranscriptSegment> finalSegments = List.from(_liveSegments);
 
     if (_usingNativeRecorder) {
       final result = await widget.bridge.stopRecording();
@@ -142,13 +214,19 @@ class _RecordScreenState extends State<RecordScreen> {
         savedPath = result['filePath'] as String? ?? savedPath;
         finalDurationMs = (result['durationMs'] as num?)?.toInt() ?? finalDurationMs;
         sizeBytes = (result['sizeBytes'] as num?)?.toInt() ?? sizeBytes;
+        final rawSegs = result['liveSegmentsJson'] as String?;
+        if (rawSegs != null && rawSegs.isNotEmpty) {
+          final parsed = NativeAudioBridge.parseSegmentsJson(rawSegs);
+          if (parsed.isNotEmpty) finalSegments = parsed;
+        }
       }
     }
 
     final now = DateTime.now();
     final saved = RecordingItem(
       id: 'rec-${now.millisecondsSinceEpoch}',
-      title: 'صوت ${now.year % 100}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}',
+      title:
+          '${_mode == RecordingMode.interview ? 'مقابلة' : 'صوت'} ${now.year % 100}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}',
       groupLabel: 'اليوم',
       dateLabel:
           'اليوم ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}',
@@ -158,8 +236,9 @@ class _RecordScreenState extends State<RecordScreen> {
       mode: _mode,
       bookmarksMs: _bookmarks.map((b) => b.timeMs).toList(),
       bookmarks: List<BookmarkEntry>.from(_bookmarks),
-      isTranscribed: false,
-      speedLabel: '-',
+      segments: finalSegments,
+      isTranscribed: finalSegments.isNotEmpty,
+      speedLabel: finalSegments.isNotEmpty ? 'حي' : '-',
     );
 
     if (!mounted) return;
@@ -175,6 +254,8 @@ class _RecordScreenState extends State<RecordScreen> {
   void dispose() {
     _uiTimer?.cancel();
     _ampSub?.cancel();
+    _liveSub?.cancel();
+    _transcriptScroll.dispose();
     super.dispose();
   }
 
@@ -198,10 +279,10 @@ class _RecordScreenState extends State<RecordScreen> {
       backgroundColor: bg,
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
           child: Column(
             children: [
-              // Minimal top bar: Back arrow & Theme toggle
+              // Minimal top bar
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -209,39 +290,38 @@ class _RecordScreenState extends State<RecordScreen> {
                     onPressed: widget.onBack,
                     icon: Icon(Icons.chevron_right_rounded, color: fg, size: 32),
                   ),
-                  PopupMenuButton<RecordingMode>(
-                    onSelected: (m) => setState(() => _mode = m),
-                    child: Container(
-                      padding:
-                          const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: controlBg,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            _mode.arabicLabel,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: fg,
-                              fontWeight: FontWeight.w600,
+                  Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                      color: controlBg,
+                      borderRadius: BorderRadius.circular(22),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: RecordingMode.values.map((m) {
+                        final active = _mode == m;
+                        return GestureDetector(
+                          onTap: () => _switchMode(m),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: active ? bg : Colors.transparent,
+                              borderRadius: BorderRadius.circular(18),
+                            ),
+                            child: Text(
+                              m == RecordingMode.standard ? 'قياسي' : m.arabicLabel,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight:
+                                    active ? FontWeight.w700 : FontWeight.w500,
+                                color: active ? fg : muted,
+                              ),
                             ),
                           ),
-                          const SizedBox(width: 4),
-                          Icon(Icons.expand_more_rounded, size: 16, color: muted),
-                        ],
-                      ),
+                        );
+                      }).toList(),
                     ),
-                    itemBuilder: (_) => RecordingMode.values
-                        .map(
-                          (m) => PopupMenuItem(
-                            value: m,
-                            child: Text(m.arabicLabel),
-                          ),
-                        )
-                        .toList(),
                   ),
                   IconButton(
                     onPressed: widget.onToggleTheme,
@@ -256,18 +336,18 @@ class _RecordScreenState extends State<RecordScreen> {
                 ],
               ),
 
-              const SizedBox(height: 28),
+              SizedBox(height: _isLiveMode ? 12 : 26),
 
-              // Huge Samsung-style timer with dimmed leading zeros: 00:35.8
+              // Huge Samsung-style timer: 00:35.8
               Directionality(
                 textDirection: TextDirection.ltr,
                 child: RichText(
                   text: TextSpan(
-                    style: const TextStyle(
-                      fontSize: 60,
+                    style: TextStyle(
+                      fontSize: _isLiveMode ? 44 : 60,
                       fontWeight: FontWeight.w300,
                       letterSpacing: -1.5,
-                      fontFeatures: [FontFeature.tabularFigures()],
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                     children: [
                       TextSpan(text: leadingPart, style: TextStyle(color: dim)),
@@ -276,42 +356,149 @@ class _RecordScreenState extends State<RecordScreen> {
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
               Text(
-                _mode.arabicLabel,
+                _isLiveMode
+                    ? (_modelReady
+                        ? '● نسخ عربي حي أثناء الكلام (بدون إنترنت)'
+                        : 'جارٍ تهيئة نموذج العربية المحلي…')
+                    : _mode.arabicLabel,
                 style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                  color: fg.withValues(alpha: 0.85),
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: _isLiveMode
+                      ? (_modelReady
+                          ? const Color(0xFF10B981)
+                          : const Color(0xFFF59E0B))
+                      : fg.withValues(alpha: 0.85),
                 ),
               ),
-              const SizedBox(height: 4),
-              Text(
-                _bookmarks.isEmpty
-                    ? 'الحد الأقصى 03:00:00 • حفظ آمن بالخلفية'
-                    : 'العلامات المضافة: ${_bookmarks.length}',
-                style: TextStyle(fontSize: 12, color: muted),
-              ),
 
-              const Spacer(),
-
-              // Wide glowing mirrored red/coral waveform
-              SizedBox(
-                height: 250,
-                width: double.infinity,
-                child: CustomPaint(
-                  painter: LiveWaveformPainter(
-                    samples: _ampHistory,
-                    phase: _phase,
-                    isDark: isDark,
-                    isActive: _isRecording && !_isPaused,
+              if (_isLiveMode) ...[
+                const SizedBox(height: 12),
+                // Real-time live Arabic transcript panel for Interview & Speech-to-Text!
+                Expanded(
+                  flex: 5,
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? const Color(0xFF1A1111)
+                          : const Color(0xFFF8F6FA),
+                      borderRadius: BorderRadius.circular(22),
+                    ),
+                    child: _liveSegments.isEmpty
+                        ? Center(
+                            child: Text(
+                              'تحدث الآن باللغة العربية…\nسيظهر كلامك مكتوباً هنا مباشرة كل بضع ثوانٍ.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                height: 1.6,
+                                color: muted,
+                              ),
+                            ),
+                          )
+                        : ListView.separated(
+                            controller: _transcriptScroll,
+                            itemCount: _liveSegments.length,
+                            separatorBuilder: (_, _) => const SizedBox(height: 10),
+                            itemBuilder: (context, idx) {
+                              final seg = _liveSegments[idx];
+                              final color = _speakerAvatars[
+                                  (seg.speakerId - 1) % _speakerAvatars.length];
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (_mode == RecordingMode.interview)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 3),
+                                      child: Row(
+                                        children: [
+                                          CircleAvatar(
+                                            radius: 9,
+                                            backgroundColor: color,
+                                            child: const Icon(
+                                              Icons.person_rounded,
+                                              size: 11,
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            seg.speakerName,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                              color: color,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            seg.formattedStart,
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              color: muted,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  Text(
+                                    seg.text,
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      height: 1.5,
+                                      color: fg,
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
                   ),
                 ),
-              ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: 105,
+                  width: double.infinity,
+                  child: CustomPaint(
+                    painter: LiveWaveformPainter(
+                      samples: _ampHistory,
+                      phase: _phase,
+                      isDark: isDark,
+                      isActive: _isRecording && !_isPaused,
+                    ),
+                  ),
+                ),
+              ] else ...[
+                const SizedBox(height: 4),
+                Text(
+                  _bookmarks.isEmpty
+                      ? 'الحد الأقصى 03:00:00 • حفظ آمن بالخلفية'
+                      : 'العلامات المضافة: ${_bookmarks.length}',
+                  style: TextStyle(fontSize: 12, color: muted),
+                ),
+                const Spacer(),
+                SizedBox(
+                  height: 245,
+                  width: double.infinity,
+                  child: CustomPaint(
+                    painter: LiveWaveformPainter(
+                      samples: _ampHistory,
+                      phase: _phase,
+                      isDark: isDark,
+                      isActive: _isRecording && !_isPaused,
+                    ),
+                  ),
+                ),
+                const Spacer(),
+              ],
 
-              const Spacer(),
+              const SizedBox(height: 12),
 
-              // Bottom 3 minimalist Samsung buttons: Bookmark+, Pause circle, Stop square
+              // Bottom 3 minimalist Samsung buttons
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
@@ -327,11 +514,7 @@ class _RecordScreenState extends State<RecordScreen> {
                         );
                       });
                     },
-                    icon: Icon(
-                      Icons.bookmark_add_outlined,
-                      color: fg,
-                      size: 26,
-                    ),
+                    icon: Icon(Icons.bookmark_add_outlined, color: fg, size: 26),
                   ),
                   GestureDetector(
                     onTap: _startOrTogglePause,

@@ -22,6 +22,9 @@ std::mutex g_mutex;
 whisper_context* g_ctx = nullptr;
 #endif
 
+const char* kArabicPrompt =
+    "تسجيل صوتي ومقابلة باللغة العربية الفصحى والعامية اليمنية والعربية مع علامات الترقيم الصحيحة.";
+
 std::string jsonEscape(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 8);
@@ -40,6 +43,35 @@ std::string jsonEscape(const std::string& s) {
         }
     }
     return out;
+}
+
+std::string trimSpaces(const std::string& in) {
+    size_t start = 0;
+    while (start < in.size() && (in[start] == ' ' || in[start] == '\n' || in[start] == '\r' || in[start] == '\t')) {
+        ++start;
+    }
+    size_t end = in.size();
+    while (end > start && (in[end - 1] == ' ' || in[end - 1] == '\n' || in[end - 1] == '\r' || in[end - 1] == '\t')) {
+        --end;
+    }
+    return in.substr(start, end - start);
+}
+
+bool isLikelyHallucination(const std::string& t) {
+    if (t.empty()) return true;
+    // Common Whisper silence/music hallucinations in Arabic & English
+    static const char* kJunk[] = {
+        "[موسيقى]", "(موسيقى)", "[تصفيق]", "(تصفيق)", "[ضحك]",
+        "ترجمة", "اشتركوا في القناة", "لا تنسوا الاشتراك", "شكراً للمشاهدة",
+        "شكرا للمشاهدة", "Subtitle", "Thank you for watching", "[MUSIC]", "[BLANK_AUDIO]",
+        "(music)", "www.", "amara.org"
+    };
+    if (t.size() < 4 && (t == "." || t == "،" || t == "..." || t == "-")) return true;
+    for (const char* junk : kJunk) {
+        if (t == junk) return true;
+        if (t.size() < 45 && t.find(junk) != std::string::npos) return true;
+    }
+    return false;
 }
 
 } // namespace
@@ -104,8 +136,6 @@ Java_com_sada_sada_1recorder_WhisperBridge_nativeFreeModel(
 #endif
 }
 
-/// Runs fast C++ VAD silence trimming on a Float32 16kHz mono PCM array.
-/// Returns JSON: {"silenceRemovedPct":34.2,"speechMs":...,"chunks":[[startMs,endMs,startSample,endSample],...]}
 JNIEXPORT jstring JNICALL
 Java_com_sada_sada_1recorder_WhisperBridge_nativeDetectSpeechChunks(
     JNIEnv* env,
@@ -149,8 +179,8 @@ Java_com_sada_sada_1recorder_WhisperBridge_nativeDetectSpeechChunks(
     return env->NewStringUTF(oss.str().c_str());
 }
 
-/// Transcribes a mono 16kHz Float32 speech chunk using multi-threaded greedy
-/// decoding tuned for maximum offline speed on Android CPUs.
+/// High-accuracy Arabic Whisper decoding with prompt anchoring, temperature
+/// fallback against loops, hallucination filtering, and multi-thread ARM64 NEON.
 JNIEXPORT jstring JNICALL
 Java_com_sada_sada_1recorder_WhisperBridge_nativeTranscribeChunk(
     JNIEnv* env,
@@ -167,10 +197,11 @@ Java_com_sada_sada_1recorder_WhisperBridge_nativeTranscribeChunk(
     }
 
     const jsize count = env->GetArrayLength(pcmArray);
-    if (count <= 0) return env->NewStringUTF("[]");
+    if (count < 1600) return env->NewStringUTF("[]"); // < 0.1s
 
     jfloat* pcm = env->GetFloatArrayElements(pcmArray, nullptr);
-    const char* langPtr = languageJ ? env->GetStringUTFChars(languageJ, nullptr) : "ar";
+    const char* langPtr = languageJ ? env->GetStringUTFChars(languageJ, nullptr) : nullptr;
+    const std::string lang = (langPtr && langPtr[0] != '\0') ? langPtr : "ar";
 
     const int hw = static_cast<int>(std::thread::hardware_concurrency());
     const int threads = (requestedThreads > 0)
@@ -179,17 +210,25 @@ Java_com_sada_sada_1recorder_WhisperBridge_nativeTranscribeChunk(
 
     whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     params.n_threads = threads;
-    params.language = (langPtr && langPtr[0] != '\0') ? langPtr : "auto";
+    params.language = lang.c_str();
     params.translate = false;
-    params.no_context = true;      // Faster independent chunk decoding
+    params.no_context = false;              // Preserve Arabic spelling context
     params.single_segment = false;
     params.print_progress = false;
     params.print_realtime = false;
     params.print_special = false;
     params.print_timestamps = false;
-    params.greedy.best_of = 1;     // Fastest decoding path
+    params.greedy.best_of = 2;              // Cleaner Arabic decoding
+    params.temperature = 0.0f;
+    params.temperature_inc = 0.2f;          // Auto-retry if a chunk loops
+    params.entropy_thold = 2.4f;
+    params.logprob_thold = -1.0f;
+    params.no_speech_thold = 0.6f;
     params.suppress_blank = true;
     params.token_timestamps = false;
+    if (lang == "ar") {
+        params.initial_prompt = kArabicPrompt;
+    }
 
     const int rc = whisper_full(
         g_ctx,
@@ -208,14 +247,18 @@ Java_com_sada_sada_1recorder_WhisperBridge_nativeTranscribeChunk(
     const int nSegs = whisper_full_n_segments(g_ctx);
     std::ostringstream oss;
     oss << "[";
+    bool first = true;
     for (int i = 0; i < nSegs; ++i) {
-        const char* txt = whisper_full_get_segment_text(g_ctx, i);
+        const char* rawTxt = whisper_full_get_segment_text(g_ctx, i);
+        const std::string clean = trimSpaces(rawTxt ? rawTxt : "");
+        if (isLikelyHallucination(clean)) continue;
         const int64_t t0 = whisper_full_get_segment_t0(g_ctx, i) * 10 + chunkOffsetMs;
         const int64_t t1 = whisper_full_get_segment_t1(g_ctx, i) * 10 + chunkOffsetMs;
-        if (i > 0) oss << ",";
+        if (!first) oss << ",";
+        first = false;
         oss << "{\"startMs\":" << t0
             << ",\"endMs\":" << t1
-            << ",\"text\":\"" << jsonEscape(txt ? txt : "") << "\"}";
+            << ",\"text\":\"" << jsonEscape(clean) << "\"}";
     }
     oss << "]";
     return env->NewStringUTF(oss.str().c_str());

@@ -12,12 +12,14 @@ import kotlin.math.min
 
 /**
  * Safe Kotlin wrapper around libsada_whisper.so (C++ VadProcessor + whisper.cpp JNI).
- * Handles loading quantized ggml-*.bin models, streaming 3-hour audio through
- * MediaCodec -> VAD silence stripping -> multi-threaded greedy decoding.
+ * Supports both:
+ * 1) Full-file streaming transcription for recordings up to 3 hours (MediaCodec + VAD).
+ * 2) Real-time live chunk transcription during Interview & Speech-to-Text recording.
  */
 object WhisperBridge {
 
-    private val executor = Executors.newSingleThreadExecutor()
+    private val fileExecutor = Executors.newSingleThreadExecutor()
+    private val liveExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val cancelFlag = AtomicBoolean(false)
 
@@ -36,7 +38,6 @@ object WhisperBridge {
         }
     }
 
-    // Native JNI declarations matching whisper_jni.cpp
     private external fun nativeIsWhisperCompiled(): Boolean
     private external fun nativeLoadModel(modelPath: String, useGpu: Boolean): Boolean
     private external fun nativeFreeModel()
@@ -52,6 +53,8 @@ object WhisperBridge {
         language: String,
         requestedThreads: Int
     ): String
+
+    fun isReady(): Boolean = nativeLibAvailable && loadedModelPath != null
 
     fun getStatusMap(): Map<String, Any?> {
         val whisperCompiled = if (nativeLibAvailable) {
@@ -73,7 +76,7 @@ object WhisperBridge {
         )
     }
 
-    fun loadModel(modelPath: String, useGpu: Boolean = true): Boolean {
+    fun loadModel(modelPath: String, useGpu: Boolean = false): Boolean {
         if (!nativeLibAvailable) return false
         val file = File(modelPath)
         if (!file.exists()) return false
@@ -100,9 +103,47 @@ object WhisperBridge {
     }
 
     /**
+     * Transcribes a single live speech slice on the dedicated live background
+     * executor so AudioRecord never blocks or drops microphone frames.
+     */
+    fun submitLiveChunk(
+        pcm: FloatArray,
+        offsetMs: Long,
+        language: String,
+        speakerId: Int,
+        onResult: (List<JSONObject>) -> Unit
+    ) {
+        if (!nativeLibAvailable || loadedModelPath == null || pcm.size < 4000) return
+        liveExecutor.execute {
+            if (!nativeLibAvailable || loadedModelPath == null) return@execute
+            try {
+                AudioDecoder.normalizeGainInPlace(pcm, pcm.size)
+                val hwCores = Runtime.getRuntime().availableProcessors()
+                val threads = max(2, min(6, if (hwCores > 2) hwCores - 2 else hwCores))
+                val arr = JSONArray(
+                    nativeTranscribeChunk(pcm, offsetMs, language, threads)
+                )
+                if (arr.length() == 0) return@execute
+                val out = mutableListOf<JSONObject>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val txt = obj.optString("text", "").trim()
+                    if (txt.isEmpty()) continue
+                    obj.put("speakerId", speakerId)
+                    obj.put("speakerName", "المتحدث $speakerId")
+                    out.add(obj)
+                }
+                if (out.isNotEmpty()) {
+                    onResult(out)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
      * Streams a potentially 3-hour audio file window-by-window, trims silence
-     * via C++ VAD, and runs multi-threaded whisper.cpp decoding, emitting live
-     * progress & partial segments to Flutter on the main thread.
+     * via C++ VAD, and runs accurate Arabic multi-threaded whisper.cpp decoding.
      */
     fun transcribeFileAsync(
         audioPath: String,
@@ -111,16 +152,16 @@ object WhisperBridge {
         onError: (String) -> Unit
     ) {
         cancelFlag.set(false)
-        executor.execute {
+        fileExecutor.execute {
             if (!nativeLibAvailable || !nativeIsWhisperCompiled()) {
                 mainHandler.post {
-                    onError("مكتبة whisper.cpp غير مدمجة في نسخة APK الحالية — شغّل scripts/setup_whisper_cpp.sh أو GitHub Actions للبناء الكامل.")
+                    onError("مكتبة whisper.cpp غير مدمجة في نسخة APK الحالية.")
                 }
                 return@execute
             }
             if (loadedModelPath == null) {
                 mainHandler.post {
-                    onError("لم يتم تحميل ملف نموذج ggml-*.bin بعد. افتح تبويب النماذج لاستيراده.")
+                    onError("لم يتم تحميل نموذج اللغة العربية بعد — افتح النماذج أو أعد تشغيل التطبيق.")
                 }
                 return@execute
             }
@@ -153,7 +194,6 @@ object WhisperBridge {
                     val chunks = if (vadChunks.length() > 0 || pcmWindow.size < 1600) {
                         vadChunks
                     } else {
-                        // Quiet-speech safety net: decode the window directly in 25s chunks
                         val fallback = JSONArray()
                         val winSamples = 16_000 * 25
                         val stepSamples = 16_000 * 24

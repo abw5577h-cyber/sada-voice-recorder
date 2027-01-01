@@ -36,13 +36,13 @@ jobs:
           chmod +x scripts/setup_whisper_cpp.sh
           ./scripts/setup_whisper_cpp.sh
 
-      - name: Bundle free offline Whisper Tiny model (works immediately after install)
+      - name: Bundle free high-accuracy Arabic Whisper Small model (190 MB)
         run: |
           mkdir -p android/app/src/main/assets/models
           curl -fL --retry 3 --retry-delay 2 \
-            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin" \
-            -o android/app/src/main/assets/models/ggml-tiny-q5_1.bin
-          ls -lh android/app/src/main/assets/models/ggml-tiny-q5_1.bin
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin" \
+            -o android/app/src/main/assets/models/ggml-small-q5_1.bin
+          ls -lh android/app/src/main/assets/models/ggml-small-q5_1.bin
 
       - name: Fetch dependencies, analyze & test
         run: |
@@ -50,7 +50,7 @@ jobs:
           flutter analyze
           flutter test
 
-      - name: Build Android APK (ARM64 release with bundled offline model)
+      - name: Build Android APK (ARM64 release with high-accuracy Arabic model)
         run: flutter build apk --release --target-platform android-arm64
 
       - name: Upload downloadable APK

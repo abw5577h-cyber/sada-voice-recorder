@@ -104,7 +104,9 @@ class NativeAudioBridge {
     _ampStream ??= rawEventStream
         .where((map) {
           final ev = map['event'];
-          return ev != 'whisper_progress' && ev != 'whisper_error';
+          return ev != 'whisper_progress' &&
+              ev != 'whisper_error' &&
+              ev != 'live_transcript';
         })
         .map(
           (map) => AmplitudeEvent(
@@ -115,6 +117,34 @@ class NativeAudioBridge {
           ),
         );
     return _ampStream!;
+  }
+
+  Stream<List<TranscriptSegment>>? _liveTranscriptStream;
+
+  /// Real-time Arabic transcript segments emitted during Interview and Speech-to-Text recording.
+  Stream<List<TranscriptSegment>> get liveTranscriptStream {
+    _liveTranscriptStream ??= rawEventStream
+        .where((map) => map['event'] == 'live_transcript')
+        .map((map) {
+          final raw = map['segmentsJson'] as String? ?? '[]';
+          return parseSegmentsJson(raw);
+        });
+    return _liveTranscriptStream!;
+  }
+
+  static List<TranscriptSegment> parseSegmentsJson(String raw) {
+    final parsed = <TranscriptSegment>[];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      for (final item in list) {
+        if (item is Map) {
+          parsed.add(
+            TranscriptSegment.fromJson(Map<String, dynamic>.from(item)),
+          );
+        }
+      }
+    } catch (_) {}
+    return parsed;
   }
 
   Stream<NativeWhisperEvent> get whisperEventStream {
@@ -130,25 +160,13 @@ class NativeAudioBridge {
             );
           }
           final segsRaw = map['segmentsJson'] as String? ?? '[]';
-          final parsed = <TranscriptSegment>[];
-          try {
-            final list = jsonDecode(segsRaw) as List<dynamic>;
-            for (final item in list) {
-              if (item is Map) {
-                parsed.add(
-                  TranscriptSegment.fromJson(Map<String, dynamic>.from(item)),
-                );
-              }
-            }
-          } catch (_) {}
-
           return NativeWhisperEvent(
             processedChunks: (map['processedChunks'] as num?)?.toInt() ?? 0,
             totalChunks: (map['totalChunks'] as num?)?.toInt() ?? 0,
             silenceRemovedPct:
                 (map['silenceRemovedPct'] as num?)?.toDouble() ?? 0.0,
             speedMultiplier: (map['speedMultiplier'] as num?)?.toDouble() ?? 0.0,
-            segments: parsed,
+            segments: parseSegmentsJson(segsRaw),
             isCompleted: (map['isCompleted'] as bool?) ?? false,
           );
         });
@@ -175,12 +193,29 @@ class NativeAudioBridge {
     required String filePath,
     int sampleRate = 16000,
     int bitRate = 48000,
+    bool liveTranscribe = false,
+    bool interviewMode = false,
+    String language = 'ar',
   }) async {
     try {
       return await _channel.invokeMethod<bool>('startRecording', {
             'filePath': filePath,
             'sampleRate': sampleRate,
             'bitRate': bitRate,
+            'liveTranscribe': liveTranscribe,
+            'interviewMode': interviewMode,
+            'language': language,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> deleteAudioFile(String filePath) async {
+    try {
+      return await _channel.invokeMethod<bool>('deleteAudioFile', {
+            'filePath': filePath,
           }) ??
           false;
     } catch (_) {

@@ -21,6 +21,7 @@ class PlayerTranscriptScreen extends StatefulWidget {
   final bool isDark;
   final ValueChanged<RecordingItem> onRecordingUpdated;
   final VoidCallback onOpenModels;
+  final VoidCallback? onDeleteRecording;
 
   const PlayerTranscriptScreen({
     super.key,
@@ -31,6 +32,7 @@ class PlayerTranscriptScreen extends StatefulWidget {
     required this.isDark,
     required this.onRecordingUpdated,
     required this.onOpenModels,
+    this.onDeleteRecording,
   });
 
   @override
@@ -526,22 +528,66 @@ class _PlayerTranscriptScreenState extends State<PlayerTranscriptScreen> {
                       ),
                       PopupMenuButton<String>(
                         icon: Icon(Icons.more_vert_rounded, color: fg),
-                        onSelected: (v) {
+                        onSelected: (v) async {
                           if (v == 'transcribe') _startRealTranscription();
                           if (v == 'models') widget.onOpenModels();
                           if (v == 'srt' || v == 'txt' || v == 'vtt' || v == 'md') {
                             _exportFormat(v);
                           }
+                          if (v == 'delete' && widget.onDeleteRecording != null) {
+                            final nav = Navigator.of(context);
+                            final ok = await showDialog<bool>(
+                              context: context,
+                              builder: (ctx) => AlertDialog(
+                                title: const Text('حذف التسجيل؟'),
+                                content: Text(
+                                  'سيتم حذف «${_rec.title}» وملفه الصوتي نهائياً من الهاتف.',
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () => Navigator.pop(ctx, false),
+                                    child: const Text('إلغاء'),
+                                  ),
+                                  FilledButton(
+                                    onPressed: () => Navigator.pop(ctx, true),
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: const Color(0xFFD9303E),
+                                      foregroundColor: Colors.white,
+                                    ),
+                                    child: const Text('حذف'),
+                                  ),
+                                ],
+                              ),
+                            );
+                            if (ok == true) {
+                              if (_isPlaying) await widget.bridge.pausePlayback();
+                              widget.onDeleteRecording!();
+                              if (mounted) nav.pop();
+                            }
+                          }
                         },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(
+                        itemBuilder: (_) => [
+                          const PopupMenuItem(
                             value: 'transcribe',
                             child: Text('نسخ الصوت إلى نص (بدون إنترنت)'),
                           ),
-                          PopupMenuItem(value: 'srt', child: Text('تصدير ترجمة SRT')),
-                          PopupMenuItem(value: 'txt', child: Text('تصدير نص TXT')),
-                          PopupMenuItem(value: 'md', child: Text('تصدير Markdown')),
-                          PopupMenuItem(value: 'models', child: Text('إدارة نماذج .bin')),
+                          const PopupMenuItem(value: 'srt', child: Text('تصدير ترجمة SRT')),
+                          const PopupMenuItem(value: 'txt', child: Text('تصدير نص TXT')),
+                          const PopupMenuItem(value: 'md', child: Text('تصدير Markdown')),
+                          const PopupMenuItem(value: 'models', child: Text('إدارة نماذج .bin')),
+                          if (widget.onDeleteRecording != null)
+                            const PopupMenuItem(
+                              value: 'delete',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.delete_outline_rounded,
+                                      color: Color(0xFFD9303E), size: 19),
+                                  SizedBox(width: 8),
+                                  Text('حذف التسجيل',
+                                      style: TextStyle(color: Color(0xFFD9303E))),
+                                ],
+                              ),
+                            ),
                         ],
                       ),
                     ],

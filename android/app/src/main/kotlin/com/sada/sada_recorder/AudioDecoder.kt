@@ -5,15 +5,18 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import java.io.File
 import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Streaming Android MediaExtractor + MediaCodec decoder that converts
- * .m4a / .mp3 / .aac / .wav / .ogg files (including 3-hour lectures) into
- * mono 16 kHz Float32 PCM windows without FFmpeg bloat.
+ * High-quality streaming Android MediaExtractor + MediaCodec decoder that converts
+ * .wav / .m4a / .mp3 / .aac / .ogg / .flac files (including 3-hour lectures) into
+ * anti-aliased mono 16 kHz Float32 PCM windows with gentle gain normalization.
  *
- * Calls [onWindow] every [windowSeconds] so peak RAM stays tiny (< 25 MB)
- * even for 3-hour audio files!
+ * Uses box-filter averaging when downsampling (44.1/48 kHz -> 16 kHz) instead of
+ * nearest-neighbor sampling so Arabic consonants (س، ش، ص، ت، ث، ط، ك، ق) stay crisp
+ * and free of aliasing distortion.
  */
 object AudioDecoder {
 
@@ -22,7 +25,7 @@ object AudioDecoder {
 
     fun decodeTo16kMonoStreaming(
         audioPath: String,
-        windowSeconds: Int = 180, // 3-minute streaming windows
+        windowSeconds: Int = 180,
         onWindow: (windowOffsetMs: Long, pcm: FloatArray) -> Boolean
     ): Long {
         val file = File(audioPath)
@@ -60,12 +63,17 @@ object AudioDecoder {
         codec.start()
 
         val maxWindowSamples = TARGET_SAMPLE_RATE * windowSeconds
-        var windowBuf = FloatArray(maxWindowSamples)
+        val windowBuf = FloatArray(maxWindowSamples)
         var windowLen = 0
         var windowOffsetMs = 0L
         var totalOutSamples = 0L
-        var resampleCursor = 0.0
-        val resampleStep = srcSampleRate.toDouble() / TARGET_SAMPLE_RATE.toDouble()
+
+        // Fractional anti-aliased downsampler state (box-filter average across step).
+        val ratio = srcSampleRate.toDouble() / TARGET_SAMPLE_RATE.toDouble()
+        var accSum = 0.0
+        var accCount = 0
+        var phase = 0.0
+        var prevMono = 0f
 
         val info = MediaCodec.BufferInfo()
         var sawInputEOS = false
@@ -104,27 +112,56 @@ object AudioDecoder {
                         outBuf.order(ByteOrder.LITTLE_ENDIAN)
                         val shortBuf = outBuf.asShortBuffer()
                         val totalShorts = shortBuf.remaining()
-                        val frameCount = totalShorts / srcChannels
+                        val frameCount = totalShorts / max(1, srcChannels)
 
-                        while (resampleCursor < frameCount) {
-                            val frameIdx = resampleCursor.toInt()
+                        for (f in 0 until frameCount) {
                             var sum = 0f
-                            val base = frameIdx * srcChannels
+                            val base = f * srcChannels
                             for (c in 0 until srcChannels) {
                                 sum += shortBuf.get(base + c) / 32768.0f
                             }
-                            windowBuf[windowLen++] = (sum / srcChannels).coerceIn(-1f, 1f)
-                            totalOutSamples++
-                            resampleCursor += resampleStep
+                            val mono = (sum / srcChannels).coerceIn(-1f, 1f)
 
-                            if (windowLen >= maxWindowSamples) {
-                                keepGoing = onWindow(windowOffsetMs, windowBuf)
-                                windowOffsetMs = (totalOutSamples * 1000L) / TARGET_SAMPLE_RATE
-                                windowLen = 0
+                            if (ratio >= 1.0) {
+                                // Anti-aliased box-filter downsampling
+                                accSum += mono
+                                accCount++
+                                phase += 1.0
+                                if (phase >= ratio) {
+                                    phase -= ratio
+                                    val outSample = (accSum / max(1, accCount)).toFloat()
+                                    accSum = 0.0
+                                    accCount = 0
+                                    windowBuf[windowLen++] = outSample.coerceIn(-1f, 1f)
+                                    totalOutSamples++
+                                    if (windowLen >= maxWindowSamples) {
+                                        normalizeGainInPlace(windowBuf, windowLen)
+                                        keepGoing = onWindow(windowOffsetMs, windowBuf)
+                                        windowOffsetMs = (totalOutSamples * 1000L) / TARGET_SAMPLE_RATE
+                                        windowLen = 0
+                                        if (!keepGoing) break
+                                    }
+                                }
+                            } else {
+                                // Linear interpolation upsampling (rare: e.g. 8kHz -> 16kHz)
+                                while (phase < 1.0) {
+                                    val outSample = (prevMono + (mono - prevMono) * phase.toFloat())
+                                    windowBuf[windowLen++] = outSample.coerceIn(-1f, 1f)
+                                    totalOutSamples++
+                                    phase += ratio
+                                    if (windowLen >= maxWindowSamples) {
+                                        normalizeGainInPlace(windowBuf, windowLen)
+                                        keepGoing = onWindow(windowOffsetMs, windowBuf)
+                                        windowOffsetMs = (totalOutSamples * 1000L) / TARGET_SAMPLE_RATE
+                                        windowLen = 0
+                                        if (!keepGoing) break
+                                    }
+                                }
+                                phase -= 1.0
+                                prevMono = mono
                                 if (!keepGoing) break
                             }
                         }
-                        resampleCursor -= frameCount
                     }
                     codec.releaseOutputBuffer(outIdx, false)
                     if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -134,15 +171,33 @@ object AudioDecoder {
             }
 
             if (keepGoing && windowLen > 0) {
-                onWindow(windowOffsetMs, windowBuf.copyOf(windowLen))
+                val tail = windowBuf.copyOf(windowLen)
+                normalizeGainInPlace(tail, tail.size)
+                onWindow(windowOffsetMs, tail)
             }
         } finally {
-            codec.stop()
-            codec.release()
-            extractor.release()
+            try { codec.stop() } catch (_: Exception) {}
+            try { codec.release() } catch (_: Exception) {}
+            try { extractor.release() } catch (_: Exception) {}
         }
 
-        return min(durationUs / 1000L, (totalOutSamples * 1000L) / TARGET_SAMPLE_RATE)
-            .let { if (it > 0) it else (totalOutSamples * 1000L) / TARGET_SAMPLE_RATE }
+        val computedMs = (totalOutSamples * 1000L) / TARGET_SAMPLE_RATE
+        return if (durationUs > 0) min(durationUs / 1000L, computedMs).let { if (it > 0) it else computedMs } else computedMs
+    }
+
+    /** Gently boosts quiet mic recordings (max 4.5x) without amplifying pure silence. */
+    fun normalizeGainInPlace(pcm: FloatArray, length: Int) {
+        if (length <= 0) return
+        var peak = 0f
+        for (i in 0 until length) {
+            val a = abs(pcm[i])
+            if (a > peak) peak = a
+        }
+        if (peak in 0.015f..0.45f) {
+            val gain = min(4.5f, 0.78f / peak)
+            for (i in 0 until length) {
+                pcm[i] = (pcm[i] * gain).coerceIn(-1f, 1f)
+            }
+        }
     }
 }

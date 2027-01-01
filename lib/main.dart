@@ -28,7 +28,7 @@ class _SadaRecorderAppState extends State<SadaRecorderApp> {
   RecordingRepository _repository = RecordingRepository();
 
   bool _darkMode = false;
-  String _activeModelId = 'whisper-base-q5';
+  String _activeModelId = 'whisper-small-q5';
   String? _storageDir;
   String? _savedModelPath;
   WhisperEngineStatus _engineStatus = WhisperEngineStatus.fromMap(null);
@@ -60,13 +60,16 @@ class _SadaRecorderAppState extends State<SadaRecorderApp> {
       }
     } catch (_) {}
 
-    if (savedModel != null && await File(savedModel).exists()) {
+    // Always prefer the upgraded bundled ggml-small-q5_1.bin over legacy tiny model.
+    if (savedModel != null &&
+        !savedModel.contains('ggml-tiny-q5_1.bin') &&
+        await File(savedModel).exists()) {
       await _bridge.loadWhisperModel(savedModel, useGpu: false);
     } else {
       final bundled = await _bridge.ensureBundledModel();
       if (bundled != null && bundled.isNotEmpty) {
         savedModel = bundled;
-        activeId = 'whisper-tiny-q5';
+        activeId = 'whisper-small-q5';
       }
     }
     final status = await _bridge.getWhisperStatus();
@@ -103,7 +106,7 @@ class _SadaRecorderAppState extends State<SadaRecorderApp> {
   Future<void> _onModelImported(String path) async {
     setState(() => _savedModelPath = path);
     await _persistSettings();
-    await _bridge.loadWhisperModel(path);
+    await _bridge.loadWhisperModel(path, useGpu: false);
     await _refreshWhisperStatus();
   }
 
@@ -118,6 +121,13 @@ class _SadaRecorderAppState extends State<SadaRecorderApp> {
   }
 
   Future<void> _deleteRecording(String id) async {
+    final target = _recordings.cast<RecordingItem?>().firstWhere(
+          (r) => r?.id == id,
+          orElse: () => null,
+        );
+    if (target?.filePath != null && target!.filePath!.isNotEmpty) {
+      await _bridge.deleteAudioFile(target.filePath!);
+    }
     final next = _recordings.where((r) => r.id != id).toList();
     await _saveRecordings(next);
   }
@@ -136,6 +146,7 @@ class _SadaRecorderAppState extends State<SadaRecorderApp> {
             isDark: _darkMode,
             onRecordingUpdated: _upsertRecording,
             onOpenModels: () => _openModels(navContext),
+            onDeleteRecording: () => _deleteRecording(rec.id),
           ),
         ),
       ),
@@ -169,6 +180,7 @@ class _SadaRecorderAppState extends State<SadaRecorderApp> {
                       isDark: _darkMode,
                       onRecordingUpdated: _upsertRecording,
                       onOpenModels: () => _openModels(navContext),
+                      onDeleteRecording: () => _deleteRecording(saved.id),
                     ),
                   ),
                 ),
